@@ -2,6 +2,15 @@
 
 All notable changes to this project are documented in this file.
 
+## [0.2.1]
+
+### Fixed
+
+- Bambu spool imports now populate FilaMan's native nozzle and bed temperature
+  ranges and drying temperature and time where supported.
+- Rescans fill missing native values without overwriting saved or concurrently
+  updated values. Older backends continue to use legacy custom metadata.
+
 ## [0.2.0] - 2026-09-12
 
 ### Added
