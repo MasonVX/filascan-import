@@ -9,7 +9,7 @@ from an authorized FilaScan device. FilaScan only needs its existing Device toke
 the plugin performs the narrowly scoped inventory transaction without granting
 generic manufacturer, color, filament or spool CRUD scopes.
 
-Current plugin version: **0.2.0**
+Current plugin version: **0.2.1**
 
 ## Features
 
@@ -143,6 +143,11 @@ native color records. Material identity and temperature/drying metadata remain
 on the shared filament record for integration compatibility but are not
 registered as additional visible fields. Physical RFID-chip fields remain
 owned exclusively by the Bambu Lab plugin.
+
+Bambu imports also populate FilaMan's native nozzle and bed temperature
+ranges and drying temperature and time when the backend supports them.
+Rescans fill missing values without overwriting existing values. The plugin
+still keeps the legacy custom metadata for compatibility with older backends.
 
 OpenPrintTag does not register additional system fields. Its instance UUID is
 stored only in native `external_id`; all other imported values use native

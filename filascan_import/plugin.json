@@ -2,7 +2,7 @@
   "icon": "icon.svg",
   "plugin_key": "filascan_import",
   "name": "FilaScan Spool Import",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "description": "Imports decoded filament spool data received from authorized FilaScan devices.",
   "author": "MasonVX",
   "license": "MIT",
