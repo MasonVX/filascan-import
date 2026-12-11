@@ -9,7 +9,7 @@ from an authorized FilaScan device. FilaScan only needs its existing Device toke
 the plugin performs the narrowly scoped inventory transaction without granting
 generic manufacturer, color, filament or spool CRUD scopes.
 
-Current plugin version: **0.2.1**
+Current plugin version: **0.3.0**
 
 ## Features
 
@@ -18,6 +18,8 @@ Current plugin version: **0.2.1**
 - Required location selection for new spools.
 - Controlled moves of existing spools between regular storage locations.
 - Idempotent soft archival and restoration of existing spools.
+- Strict device-authorized binding and lookup for native FilaMan RFID tags.
+- Add-only support for FilaMan's two native RFID slots; occupied slots are never replaced.
 - English and German plugin UI using the signed-in FilaMan user's language.
 - Standalone responsive dark-brand page without a duplicated FilaMan sidebar.
 - Preservation of user-maintained weight, location and inventory data during
@@ -39,8 +41,9 @@ openprinttag:<instance-uuid>
 ```
 
 The Bambu identity is shared with Bambu Cloud Connect and the Bambu MQTT
-driver. The physical RFID chip UID is not part of either import payload and is
-never logged or stored by the plugin.
+driver. Physical RFID UIDs are never accepted in Bambu or OpenPrintTag import
+payloads. The separate native RFID routes below use them only for explicit,
+allow-listed device binding and resolution.
 
 ## Authorization
 
@@ -69,6 +72,29 @@ Content-Type: application/json
 OpenPrintTag uses the same endpoint with `type=openprinttag`. It maps only data
 with a native FilaMan destination: spool identity, manufacturer, material,
 colors, weight, diameter, product URL and location.
+
+### Native RFID binding
+
+```http
+POST /api/v1/devices/filascan/rfid-tags/check
+POST /api/v1/devices/filascan/rfid-tags/bind
+POST /api/v1/devices/filascan/rfid-tags/resolve
+Authorization: Device dev.<id>.<secret>
+Content-Type: application/json
+```
+
+Preflight and bind requests use `{ "spool_id": 42, "chip_uid": "04A1B2C3D4E5F6" }`;
+resolve uses `{ "chip_uid": "04A1B2C3D4E5F6" }` and may also include
+`spool_id` to require an exact UID/spool pair. The plugin accepts 4, 7 or
+10 byte UIDs, normalizes them to uppercase contiguous hexadecimal, and requires
+the authenticated device to be explicitly allow-listed. Check is a
+non-reserving preflight. Firmware calls bind only after a successful tag write
+and read-back. Bind rechecks ownership, is idempotent for the same spool and
+UID, and returns `409` if the UID belongs to another spool or location or if
+both tag slots are occupied. It never replaces an existing slot. Resolve
+returns the owning spool ID or `not_found`. FilaMan's native fields
+`rfid_uid` and `rfid_uid_2` back this feature; no weight or spool metadata is
+changed by tag operations. Archived spools cannot receive new bindings.
 
 Before creating a filament, the plugin searches existing FilaMan entries by
 manufacturer, material type and ordered RGB colors. A single color match is
@@ -141,8 +167,9 @@ The Tray UUID is stored canonically in the spool's native `external_id` rather
 than duplicated as an extra field. Color names and RGB colors use FilaMan's
 native color records. Material identity and temperature/drying metadata remain
 on the shared filament record for integration compatibility but are not
-registered as additional visible fields. Physical RFID-chip fields remain
-owned exclusively by the Bambu Lab plugin.
+registered as additional visible fields. The plugin binds own physical tags
+through FilaMan's native `rfid_uid` and `rfid_uid_2` fields; Bambu chip metadata
+remains in its separate `bambu_rfid_tag_1/2` custom fields.
 
 Bambu imports also populate FilaMan's native nozzle and bed temperature
 ranges and drying temperature and time when the backend supports them.

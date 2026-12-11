@@ -5,7 +5,7 @@ import re
 from dataclasses import dataclass
 from datetime import datetime, timezone
 
-from sqlalchemy import JSON, String, case, cast, func, select, update
+from sqlalchemy import JSON, String, case, cast, func, or_, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
@@ -33,6 +33,8 @@ from .schemas import (
     ImportResponse,
     MoveLocationResponse,
     OpenPrintTagSpoolImport,
+    RfidTagBindingResponse,
+    RfidTagResolveResponse,
 )
 
 
@@ -73,6 +75,10 @@ class StorageLocationNotFound(Exception):
 
 class ArchiveUnavailable(Exception):
     """FilaMan is missing the system status required for archiving."""
+
+
+class RfidTagConflict(Exception):
+    """A physical tag cannot be bound without replacing an existing identity."""
 
 
 @dataclass
@@ -1164,3 +1170,202 @@ async def _publish_changes() -> None:
         # Inventory is already committed. A best-effort UI refresh must never
         # turn a successful idempotent import into a misleading HTTP 500.
         logger.warning("FilaScan import committed but change event publication failed")
+
+
+def _canonical_rfid_uid(value: str | None) -> str | None:
+    """Normalize common FilaMan UID spellings for safe ownership comparisons."""
+    if not value:
+        return None
+    normalized = re.sub(r"[:\-\s]", "", value).upper()
+    if len(normalized) not in {8, 14, 20} or not re.fullmatch(
+        r"[0-9A-F]+", normalized
+    ):
+        return None
+    return normalized
+
+
+def _rfid_slots(spool: Spool) -> list[tuple[str, str | None]]:
+    """Read the native RFID fields supported by this FilaMan backend model."""
+    slots = [("rfid_uid", getattr(spool, "rfid_uid", None))]
+    if hasattr(Spool, "rfid_uid_2"):
+        slots.append(("rfid_uid_2", getattr(spool, "rfid_uid_2", None)))
+    return slots
+
+
+async def _rfid_owners(
+    db: AsyncSession, chip_uid: str
+) -> tuple[list[tuple[Spool, str]], list[Location]]:
+    """Find every current spool-slot and location owner of a canonical UID."""
+    conditions = [Spool.rfid_uid.is_not(None)]
+    if hasattr(Spool, "rfid_uid_2"):
+        conditions.append(Spool.rfid_uid_2.is_not(None))
+    spool_result = await db.execute(select(Spool).where(or_(*conditions)))
+    spool_owners: list[tuple[Spool, str]] = []
+    for candidate in spool_result.scalars().all():
+        for slot, stored_uid in _rfid_slots(candidate):
+            if _canonical_rfid_uid(stored_uid) == chip_uid:
+                spool_owners.append((candidate, slot))
+
+    location_result = await db.execute(
+        select(Location).where(Location.identifier.is_not(None))
+    )
+    location_owners = [
+        location
+        for location in location_result.scalars().all()
+        if _canonical_rfid_uid(location.identifier) == chip_uid
+    ]
+    return spool_owners, location_owners
+
+
+async def _lock_rfid_binding(db: AsyncSession) -> None:
+    """Serialize binds so concurrent requests cannot duplicate one UID."""
+    if db.get_bind().dialect.name == "sqlite":
+        # SQLite ignores FOR UPDATE. A no-op UPDATE obtains its writer lock as
+        # the first statement, avoiding a stale read snapshot under WAL mode.
+        await db.execute(
+            update(Device)
+            .where(Device.id == select(func.min(Device.id)).scalar_subquery())
+            .values(id=Device.id)
+            .execution_options(synchronize_session=False)
+        )
+        return
+    result = await db.execute(
+        select(Device.id).order_by(Device.id).limit(1).with_for_update()
+    )
+    if result.scalar_one_or_none() is None:
+        raise ImportUnavailable("No device row is available for RFID binding")
+
+
+async def _ensure_spool_can_receive_rfid(db: AsyncSession, spool: Spool) -> None:
+    """Keep archived inventory from receiving a new physical identifier."""
+    if getattr(spool, "archived_at", None) is not None:
+        raise RfidTagConflict("Archived spools cannot receive RFID tags")
+    status = await db.get(SpoolStatus, spool.status_id)
+    if status is not None and status.key == "archived":
+        raise RfidTagConflict("Archived spools cannot receive RFID tags")
+
+
+async def check_rfid_tag_binding(
+    db: AsyncSession, *, spool_id: int, chip_uid: str
+) -> RfidTagBindingResponse:
+    """Check whether a tag may be written without reserving or changing it."""
+    spool = await db.get(Spool, spool_id)
+    if spool is None:
+        raise SpoolNotFound(f"Spool #{spool_id} not found")
+    await _ensure_spool_can_receive_rfid(db, spool)
+    spool_owners, location_owners = await _rfid_owners(db, chip_uid)
+    matching = [
+        (owner, slot) for owner, slot in spool_owners if owner.id == spool_id
+    ]
+    other_owners = [
+        (owner, slot) for owner, slot in spool_owners if owner.id != spool_id
+    ]
+    if other_owners or location_owners:
+        raise RfidTagConflict(
+            "This RFID chip is already assigned to another spool or location"
+        )
+    if len(matching) > 1:
+        raise RfidTagConflict("This RFID chip appears in more than one slot on the spool")
+    if matching:
+        return RfidTagBindingResponse(
+            status="already_bound",
+            spool_id=spool_id,
+            chip_uid=chip_uid,
+            slot=matching[0][1],
+        )
+
+    slots = _rfid_slots(spool)
+    for slot, stored_uid in slots:
+        if not stored_uid:
+            return RfidTagBindingResponse(
+                status="ready", spool_id=spool_id, chip_uid=chip_uid, slot=slot
+            )
+    raise RfidTagConflict("Both RFID slots are already occupied")
+
+
+async def bind_rfid_tag(
+    db: AsyncSession, *, spool_id: int, chip_uid: str
+) -> RfidTagBindingResponse:
+    """Bind only to an empty native slot, rechecking ownership after tag write."""
+    try:
+        await _lock_rfid_binding(db)
+        result = await db.execute(
+            select(Spool).where(Spool.id == spool_id).with_for_update()
+        )
+        spool = result.scalar_one_or_none()
+        if spool is None:
+            raise SpoolNotFound(f"Spool #{spool_id} not found")
+        await _ensure_spool_can_receive_rfid(db, spool)
+
+        spool_owners, location_owners = await _rfid_owners(db, chip_uid)
+        matching = [
+            (owner, slot) for owner, slot in spool_owners if owner.id == spool_id
+        ]
+        other_owners = [
+            (owner, slot) for owner, slot in spool_owners if owner.id != spool_id
+        ]
+        if other_owners or location_owners:
+            raise RfidTagConflict(
+                "This RFID chip is already assigned to another spool or location"
+            )
+        if len(matching) > 1:
+            raise RfidTagConflict("This RFID chip appears in more than one slot on the spool")
+        if matching:
+            response = RfidTagBindingResponse(
+                status="already_bound",
+                spool_id=spool_id,
+                chip_uid=chip_uid,
+                slot=matching[0][1],
+            )
+            await db.rollback()
+            return response
+
+        slots = _rfid_slots(spool)
+        free_slot = next((name for name, value in slots if not value), None)
+        if free_slot is None:
+            raise RfidTagConflict("Both RFID slots are already occupied")
+        setattr(spool, free_slot, chip_uid)
+        await db.flush()
+        await db.commit()
+        await _publish_changes()
+        return RfidTagBindingResponse(
+            status="bound", spool_id=spool_id, chip_uid=chip_uid, slot=free_slot
+        )
+    except IntegrityError as exc:
+        await db.rollback()
+        spool_owners, location_owners = await _rfid_owners(db, chip_uid)
+        if not location_owners and any(
+            owner.id == spool_id for owner, _slot in spool_owners
+        ):
+            existing_slot = next(
+                slot for owner, slot in spool_owners if owner.id == spool_id
+            )
+            return RfidTagBindingResponse(
+                status="already_bound",
+                spool_id=spool_id,
+                chip_uid=chip_uid,
+                slot=existing_slot,
+            )
+        raise RfidTagConflict("This RFID chip was claimed by another spool") from exc
+    except Exception:
+        await db.rollback()
+        raise
+
+
+async def resolve_rfid_tag(
+    db: AsyncSession, *, chip_uid: str, spool_id: int | None = None
+) -> RfidTagResolveResponse:
+    """Resolve a canonical chip UID against FilaMan's two native spool slots."""
+    spool_owners, location_owners = await _rfid_owners(db, chip_uid)
+    if location_owners:
+        raise RfidTagConflict("This RFID chip belongs to a storage location")
+    if not spool_owners:
+        return RfidTagResolveResponse(status="not_found", chip_uid=chip_uid)
+    if len({owner.id for owner, _slot in spool_owners}) != 1:
+        raise RfidTagConflict("This RFID chip is assigned to multiple spools")
+    owner, slot = spool_owners[0]
+    if spool_id is not None and owner.id != spool_id:
+        raise RfidTagConflict("This RFID chip is not bound to the requested spool")
+    return RfidTagResolveResponse(
+        status="found", spool_id=owner.id, chip_uid=chip_uid, slot=slot
+    )

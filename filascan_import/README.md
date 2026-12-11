@@ -1,6 +1,6 @@
 # FilaScan Spool Import
 
-Version 0.2.1. This directory is the installable FilaMan plugin payload.
+Version 0.3.0. This directory is the installable FilaMan plugin payload.
 
 FilaMan integration plugin providing:
 
@@ -8,14 +8,18 @@ FilaMan integration plugin providing:
 - `POST /api/v1/devices/filascan/import-spool?type=bambu`
 - `POST /api/v1/devices/filascan/spools/{spool_id}/location`
 - `POST /api/v1/devices/filascan/spools/{spool_id}/archive`
+- `POST /api/v1/devices/filascan/rfid-tags/check`
+- `POST /api/v1/devices/filascan/rfid-tags/bind`
+- `POST /api/v1/devices/filascan/rfid-tags/resolve`
 
 Requests authenticate with an existing FilaMan Device token. Open the plugin
 page in FilaMan, select the already registered FilaScan device, and save the
 allow-list. Until a device is explicitly selected, every import is denied.
 
 The request's 32-character Block-9 Tray UUID is normalized and stored as
-`external_id=bambulab:<TRAY_UUID>`. Physical RFID chip identifiers are not part
-of the schema and are never stored. A required positive `location_id` selects a
+`external_id=bambulab:<TRAY_UUID>`. Physical RFID UIDs remain excluded from
+inventory import requests and logs; only the separate native-tag endpoints
+accept them for explicit spool binding and lookup. A required positive `location_id` selects a
 regular user-managed storage location for newly created spools. Bambu and other
 printer-driver-managed locations are rejected. Manufacturer, ordered colors,
 filament, location and spool are resolved or created in a single idempotent
@@ -31,6 +35,38 @@ event path. The event is attributed to the authorized FilaScan device. Repeated
 archive calls create no duplicate event, and re-importing the same Tray UUID
 restores the archived record without changing its location or creating another
 spool.
+
+## Native RFID binding
+
+The tag endpoints use the same device-token authentication and explicit plugin
+allow-list as the import endpoints. They bind the chip UID only to an existing
+`spool_id`; they never create a spool or update weight. UIDs are normalized to
+uppercase contiguous hexadecimal and accept only 4, 7, or 10 byte identifiers
+(8, 14, or 20 hex characters). The administrator must enable the device in the
+FilaScan plugin configuration before any route is available to it.
+
+`POST /api/v1/devices/filascan/rfid-tags/check` is a non-mutating preflight:
+
+```json
+{"spool_id": 42, "chip_uid": "04A1B2C3D4E5F6"}
+```
+
+It returns `status: "ready"` plus the first free native FilaMan slot, or
+`status: "already_bound"` when this exact chip is already assigned to that
+spool. The check is not a reservation. The device must call
+`POST /api/v1/devices/filascan/rfid-tags/bind` only after a successful physical
+write and read-back verification. Bind rechecks current ownership and returns
+`status: "bound"` or the idempotent `"already_bound"`. It never steals a UID
+from another spool or location and never replaces an occupied slot; conflicts
+and a full spool return `409`. Archived spools also reject new tag bindings.
+
+`POST /api/v1/devices/filascan/rfid-tags/resolve` accepts `{"chip_uid": "..."}`
+and resolves the UID through FilaMan's native `Spool.rfid_uid` and
+`Spool.rfid_uid_2` fields. An unassigned UID returns `status: "not_found"`.
+The slot names in the response are `rfid_uid` and `rfid_uid_2`. On older
+FilaMan models without the second native field, only the primary slot is used.
+These routes deliberately do not call FilaMan's generic RFID assignment helper,
+which can remove a UID from another owner or replace a used slot.
 
 For Bambu imports carrying a five-digit product/color code, an existing Bambu
 Lab filament with the same code and material type is reused even when its

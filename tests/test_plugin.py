@@ -226,15 +226,185 @@ class FilaScanPluginTests(unittest.IsolatedAsyncioTestCase):
             {
                 "status": "ready",
                 "plugin": "filascan_import",
-                "version": "0.2.1",
+                "version": "0.3.0",
                 "device_id": 1,
                 "bambu_import": True,
                 "openprinttag_import": True,
                 "location_selection": True,
                 "location_management": True,
                 "spool_archiving": True,
+                "native_rfid_tag_binding": True,
             },
         )
+
+    async def create_imported_spool(self, tray_uuid=TRAY_UUID):
+        response = await self.import_request(spool_payload(external_id=tray_uuid))
+        self.assertIn(response.status_code, (200, 201))
+        return response.json()["spool_id"]
+
+    async def test_native_rfid_check_then_bind_is_strict_and_idempotent(self):
+        spool_id = await self.create_imported_spool()
+        chip_uid = "04a1b2c3d4e5f6"
+        async with self.sessions() as db:
+            spool = await db.get(Spool, spool_id)
+            spool.remaining_weight_g = 321
+            await db.commit()
+
+        check = await self.client.post(
+            "/api/v1/devices/filascan/rfid-tags/check",
+            headers=self.device_header(),
+            json={"spool_id": spool_id, "chip_uid": chip_uid},
+        )
+        self.assertEqual(check.status_code, 200)
+        self.assertEqual(
+            check.json(),
+            {
+                "status": "ready",
+                "spool_id": spool_id,
+                "chip_uid": "04A1B2C3D4E5F6",
+                "slot": "rfid_uid",
+            },
+        )
+        async with self.sessions() as db:
+            spool = await db.get(Spool, spool_id)
+            self.assertIsNone(spool.rfid_uid)
+            self.assertIsNone(spool.rfid_uid_2)
+
+        bind = await self.client.post(
+            "/api/v1/devices/filascan/rfid-tags/bind",
+            headers=self.device_header(),
+            json={"spool_id": spool_id, "chip_uid": "04A1B2C3D4E5F6"},
+        )
+        self.assertEqual(bind.status_code, 200)
+        self.assertEqual(bind.json()["status"], "bound")
+        self.assertEqual(bind.json()["slot"], "rfid_uid")
+
+        retry = await self.client.post(
+            "/api/v1/devices/filascan/rfid-tags/bind",
+            headers=self.device_header(),
+            json={"spool_id": spool_id, "chip_uid": chip_uid},
+        )
+        self.assertEqual(retry.status_code, 200)
+        self.assertEqual(retry.json()["status"], "already_bound")
+        async with self.sessions() as db:
+            spool = await db.get(Spool, spool_id)
+            self.assertEqual(spool.rfid_uid, "04A1B2C3D4E5F6")
+            self.assertEqual(spool.remaining_weight_g, 321)
+
+    async def test_native_rfid_binding_fills_two_slots_but_never_replaces(self):
+        spool_id = await self.create_imported_spool()
+        uids = ["04A1B2C3D4E5F6", "04778899AABBCC", "04112233445566"]
+        for expected_slot, chip_uid in zip(("rfid_uid", "rfid_uid_2"), uids[:2]):
+            response = await self.client.post(
+                "/api/v1/devices/filascan/rfid-tags/bind",
+                headers=self.device_header(),
+                json={"spool_id": spool_id, "chip_uid": chip_uid},
+            )
+            self.assertEqual(response.status_code, 200)
+            self.assertEqual(response.json()["slot"], expected_slot)
+
+        full = await self.client.post(
+            "/api/v1/devices/filascan/rfid-tags/bind",
+            headers=self.device_header(),
+            json={"spool_id": spool_id, "chip_uid": uids[2]},
+        )
+        self.assertEqual(full.status_code, 409)
+        self.assertEqual(full.json()["detail"]["code"], "rfid_tag_conflict")
+        async with self.sessions() as db:
+            spool = await db.get(Spool, spool_id)
+            self.assertEqual(spool.rfid_uid, uids[0])
+            self.assertEqual(spool.rfid_uid_2, uids[1])
+
+    async def test_native_rfid_preflight_rejects_other_spool_and_location_owners(self):
+        first_id = await self.create_imported_spool(TRAY_UUID)
+        second_id = await self.create_imported_spool(
+            "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+        )
+        chip_uid = "04A1B2C3D4E5F6"
+        async with self.sessions() as db:
+            first = await db.get(Spool, first_id)
+            first.rfid_uid = chip_uid
+            await db.commit()
+
+        response = await self.client.post(
+            "/api/v1/devices/filascan/rfid-tags/check",
+            headers=self.device_header(),
+            json={"spool_id": second_id, "chip_uid": chip_uid},
+        )
+        self.assertEqual(response.status_code, 409)
+
+        async with self.sessions() as db:
+            first = await db.get(Spool, first_id)
+            first.rfid_uid = None
+            location = await db.get(Location, 1)
+            location.identifier = "04:A1:B2:C3:D4:E5:F6"
+            await db.commit()
+        response = await self.client.post(
+            "/api/v1/devices/filascan/rfid-tags/check",
+            headers=self.device_header(),
+            json={"spool_id": second_id, "chip_uid": chip_uid},
+        )
+        self.assertEqual(response.status_code, 409)
+
+    async def test_native_rfid_resolve_matches_existing_native_field_spellings(self):
+        spool_id = await self.create_imported_spool()
+        async with self.sessions() as db:
+            spool = await db.get(Spool, spool_id)
+            spool.rfid_uid_2 = "04:A1:B2:C3:D4:E5:F6"
+            await db.commit()
+        response = await self.client.post(
+            "/api/v1/devices/filascan/rfid-tags/resolve",
+            headers=self.device_header(),
+            json={"chip_uid": "04a1b2c3d4e5f6"},
+        )
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json()["status"], "found")
+        self.assertEqual(response.json()["spool_id"], spool_id)
+        self.assertEqual(response.json()["slot"], "rfid_uid_2")
+        mismatched_pair = await self.client.post(
+            "/api/v1/devices/filascan/rfid-tags/resolve",
+            headers=self.device_header(),
+            json={"spool_id": spool_id + 100, "chip_uid": "04A1B2C3D4E5F6"},
+        )
+        self.assertEqual(mismatched_pair.status_code, 409)
+
+    async def test_native_rfid_routes_require_allowlisted_device_and_canonical_uid(self):
+        spool_id = await self.create_imported_spool()
+        route = "/api/v1/devices/filascan/rfid-tags/check"
+        unauthorized = await self.client.post(
+            route,
+            headers=self.device_header(2, "scale-secret"),
+            json={"spool_id": spool_id, "chip_uid": "04A1B2C3D4E5F6"},
+        )
+        malformed = await self.client.post(
+            route,
+            headers=self.device_header(),
+            json={"spool_id": spool_id, "chip_uid": "04:A1:B2:C3:D4:E5:F6"},
+        )
+        self.assertEqual(unauthorized.status_code, 403)
+        self.assertEqual(malformed.status_code, 422)
+
+    async def test_native_rfid_binding_rejects_archived_spools(self):
+        spool_id = await self.create_imported_spool()
+        archived = await self.archive_request(spool_id)
+        self.assertEqual(archived.status_code, 200)
+        payload = {"spool_id": spool_id, "chip_uid": "04A1B2C3D4E5F6"}
+        check = await self.client.post(
+            "/api/v1/devices/filascan/rfid-tags/check",
+            headers=self.device_header(),
+            json=payload,
+        )
+        bind = await self.client.post(
+            "/api/v1/devices/filascan/rfid-tags/bind",
+            headers=self.device_header(),
+            json=payload,
+        )
+        self.assertEqual(check.status_code, 409)
+        self.assertEqual(bind.status_code, 409)
+        async with self.sessions() as db:
+            spool = await db.get(Spool, spool_id)
+            self.assertIsNone(spool.rfid_uid)
+            self.assertIsNone(spool.rfid_uid_2)
 
     async def test_missing_malformed_wrong_and_revoked_tokens_return_401(self):
         requests = [
@@ -1611,7 +1781,7 @@ class PluginPackageTests(unittest.TestCase):
         plugin_dir = Path(__file__).resolve().parents[1] / "filascan_import"
         manifest = json.loads((plugin_dir / "plugin.json").read_text())
         self.assertEqual(manifest["plugin_key"], "filascan_import")
-        self.assertEqual(manifest["version"], "0.2.1")
+        self.assertEqual(manifest["version"], "0.3.0")
         self.assertEqual(
             manifest["homepage"], "https://github.com/MasonVX/filascan-import"
         )
@@ -1621,6 +1791,7 @@ class PluginPackageTests(unittest.TestCase):
         self.assertTrue(manifest["capabilities"]["location_selection"])
         self.assertTrue(manifest["capabilities"]["location_management"])
         self.assertTrue(manifest["capabilities"]["spool_archiving"])
+        self.assertTrue(manifest["capabilities"]["native_rfid_tag_binding"])
         self.assertTrue((plugin_dir / "page.html").is_file())
 
     def test_configuration_page_uses_standalone_layout_and_user_language(self):
@@ -1653,6 +1824,9 @@ class PluginPackageTests(unittest.TestCase):
         self.assertIn("/devices/filascan/status", public_paths)
         self.assertIn("/devices/filascan/spools/{spool_id}/location", public_paths)
         self.assertIn("/devices/filascan/spools/{spool_id}/archive", public_paths)
+        self.assertIn("/devices/filascan/rfid-tags/check", public_paths)
+        self.assertIn("/devices/filascan/rfid-tags/bind", public_paths)
+        self.assertIn("/devices/filascan/rfid-tags/resolve", public_paths)
         self.assertIn("/filascan-import/config", admin_paths)
 
     def test_release_builder_creates_installable_archive_and_checksum(self):
@@ -1672,7 +1846,7 @@ class PluginPackageTests(unittest.TestCase):
                 text=True,
             )
 
-            archive_path = output_dir / "filascan-import-0.2.1.zip"
+            archive_path = output_dir / "filascan-import-0.3.0.zip"
             checksum_path = archive_path.with_suffix(".zip.sha256")
             self.assertTrue(archive_path.is_file())
             self.assertTrue(checksum_path.is_file())
