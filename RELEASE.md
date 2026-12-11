@@ -1,6 +1,8 @@
 # Release checklist
 
 The repository is prepared for `filascan-import-v0.3.0`.
+The workflow publishes this version as a GitHub pre-release for the NFC
+firmware beta. The stable release remains the default GitHub download.
 
 1. Confirm that `filascan_import/plugin.json`, `filascan_import/__init__.py`
    and `pyproject.toml` contain the same version.
