@@ -169,6 +169,7 @@ class StatusResponse(BaseModel):
     location_selection: Literal[True] = True
     location_management: Literal[True] = True
     spool_archiving: Literal[True] = True
+    native_rfid_tag_binding: Literal[True] = True
 
 
 class MoveLocationRequest(BaseModel):
@@ -191,3 +192,52 @@ class ArchiveSpoolRequest(BaseModel):
 class ArchiveSpoolResponse(BaseModel):
     status: Literal["archived"] = "archived"
     spool_id: int
+
+
+class RfidTagCheckRequest(BaseModel):
+    """Request a non-mutating check before writing a FilaMan RFID tag."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    spool_id: int = Field(gt=0)
+    chip_uid: str = Field(min_length=8, max_length=20)
+
+    @field_validator("chip_uid")
+    @classmethod
+    def canonical_chip_uid(cls, value: str) -> str:
+        normalized = value.strip().upper()
+        if len(normalized) not in {8, 14, 20} or not all(
+            character in "0123456789ABCDEF" for character in normalized
+        ):
+            raise ValueError("must be 8, 14, or 20 contiguous hexadecimal characters")
+        if set(normalized) == {"0"}:
+            raise ValueError("all-zero chip UID is not valid")
+        return normalized
+
+
+class RfidTagResolveRequest(BaseModel):
+    """Look up the spool bound to a physical FilaMan tag UID."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    spool_id: int | None = Field(default=None, gt=0)
+    chip_uid: str = Field(min_length=8, max_length=20)
+
+    @field_validator("chip_uid")
+    @classmethod
+    def canonical_chip_uid(cls, value: str) -> str:
+        return RfidTagCheckRequest.canonical_chip_uid(value)
+
+
+class RfidTagBindingResponse(BaseModel):
+    status: Literal["ready", "already_bound", "bound"]
+    spool_id: int
+    chip_uid: str
+    slot: Literal["rfid_uid", "rfid_uid_2"]
+
+
+class RfidTagResolveResponse(BaseModel):
+    status: Literal["found", "not_found"]
+    spool_id: int | None = None
+    chip_uid: str
+    slot: Literal["rfid_uid", "rfid_uid_2"] | None = None

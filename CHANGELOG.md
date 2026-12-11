@@ -2,6 +2,23 @@
 
 All notable changes to this project are documented in this file.
 
+## [0.3.0]
+
+### Added
+
+- Authenticated, allow-listed preflight, bind and resolve endpoints for native
+  FilaMan RFID tags.
+- Add-only binding to the native `rfid_uid` and `rfid_uid_2` spool fields. A
+  UID already owned by another spool or location, or a full pair of slots,
+  returns a conflict instead of stealing or replacing a tag.
+- Idempotent binding retries and canonical UID normalization for 4, 7 and 10
+  byte chip identifiers.
+
+### Security
+
+- Native tag binding never uses FilaMan's generic RFID reassignment helper and
+  does not alter spool weights.
+
 ## [0.2.1]
 
 ### Fixed

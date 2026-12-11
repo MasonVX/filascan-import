@@ -1,6 +1,6 @@
 # Release checklist
 
-The repository is prepared for `filascan-import-v0.2.1`.
+The repository is prepared for `filascan-import-v0.3.0`.
 
 1. Confirm that `filascan_import/plugin.json`, `filascan_import/__init__.py`
    and `pyproject.toml` contain the same version.
@@ -11,13 +11,13 @@ The repository is prepared for `filascan-import-v0.2.1`.
    python3 scripts/build_release.py
    ```
 
-4. Inspect `dist/filascan-import-0.2.1.zip` and its SHA-256 file.
+4. Inspect `dist/filascan-import-0.3.0.zip` and its SHA-256 file.
 5. Open a release pull request against `main`, then merge it after review and CI.
 6. From the reviewed version commit on `main`, create and push the release tag:
 
    ```bash
-   git tag -a filascan-import-v0.2.1 -m "FilaScan Import 0.2.1"
-   git push origin filascan-import-v0.2.1
+   git tag -a filascan-import-v0.3.0 -m "FilaScan Import 0.3.0"
+   git push origin filascan-import-v0.3.0
    ```
 
 The release workflow reruns the tests, validates the tag against the manifest,

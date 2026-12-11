@@ -17,6 +17,10 @@ from .schemas import (
     MoveLocationRequest,
     MoveLocationResponse,
     OpenPrintTagSpoolImport,
+    RfidTagCheckRequest,
+    RfidTagBindingResponse,
+    RfidTagResolveRequest,
+    RfidTagResolveResponse,
     StatusResponse,
 )
 from .service import (
@@ -24,12 +28,16 @@ from .service import (
     ImportConflict,
     ImportUnavailable,
     InvalidStorageLocation,
+    RfidTagConflict,
     SpoolNotFound,
     StorageLocationNotFound,
     archive_spool,
+    bind_rfid_tag,
+    check_rfid_tag_binding,
     import_bambu_spool,
     import_openprinttag_spool,
     move_spool_location,
+    resolve_rfid_tag,
 )
 
 
@@ -54,6 +62,122 @@ async def filascan_status(
     device: AuthorizedFilaScanDevice,
 ):
     return StatusResponse(version=__version__, device_id=device.id)
+
+
+def _rfid_http_error(exc: Exception) -> HTTPException:
+    if isinstance(exc, SpoolNotFound):
+        return HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail={"code": "spool_not_found", "message": str(exc)},
+        )
+    if isinstance(exc, RfidTagConflict):
+        return HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail={"code": "rfid_tag_conflict", "message": str(exc)},
+        )
+    return HTTPException(
+        status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+        detail={
+            "code": "rfid_tag_operation_failed",
+            "message": "RFID tag operation failed",
+        },
+    )
+
+
+@router.post("/rfid-tags/check", response_model=RfidTagBindingResponse)
+async def check_rfid_tag(
+    payload: RfidTagCheckRequest,
+    db: DBSession,
+    device: AuthorizedFilaScanDevice,
+):
+    """Check spool and slot availability before a device writes a tag."""
+    device_id = device.id
+    try:
+        result = await check_rfid_tag_binding(
+            db, spool_id=payload.spool_id, chip_uid=payload.chip_uid
+        )
+    except (SpoolNotFound, RfidTagConflict) as exc:
+        raise _rfid_http_error(exc) from exc
+    except Exception as exc:
+        await db.rollback()
+        logger.error(
+            "FilaScan RFID tag preflight failed device_id=%s spool_id=%s error_type=%s",
+            device_id,
+            payload.spool_id,
+            type(exc).__name__,
+        )
+        raise _rfid_http_error(exc) from exc
+    logger.info(
+        "FilaScan RFID tag preflight device_id=%s spool_id=%s status=%s slot=%s",
+        device_id,
+        result.spool_id,
+        result.status,
+        result.slot,
+    )
+    return result
+
+
+@router.post("/rfid-tags/bind", response_model=RfidTagBindingResponse)
+async def bind_written_rfid_tag(
+    payload: RfidTagCheckRequest,
+    db: DBSession,
+    device: AuthorizedFilaScanDevice,
+):
+    """Bind only after the device confirms the tag write and read-back."""
+    device_id = device.id
+    try:
+        result = await bind_rfid_tag(
+            db, spool_id=payload.spool_id, chip_uid=payload.chip_uid
+        )
+    except (SpoolNotFound, RfidTagConflict) as exc:
+        raise _rfid_http_error(exc) from exc
+    except Exception as exc:
+        logger.error(
+            "FilaScan RFID tag bind failed device_id=%s spool_id=%s error_type=%s",
+            device_id,
+            payload.spool_id,
+            type(exc).__name__,
+        )
+        raise _rfid_http_error(exc) from exc
+    logger.info(
+        "FilaScan RFID tag bind completed device_id=%s spool_id=%s status=%s slot=%s",
+        device_id,
+        result.spool_id,
+        result.status,
+        result.slot,
+    )
+    return result
+
+
+@router.post("/rfid-tags/resolve", response_model=RfidTagResolveResponse)
+async def resolve_bound_rfid_tag(
+    payload: RfidTagResolveRequest,
+    db: DBSession,
+    device: AuthorizedFilaScanDevice,
+):
+    """Resolve a tag UID through the native FilaMan spool RFID slots."""
+    device_id = device.id
+    try:
+        result = await resolve_rfid_tag(
+            db, chip_uid=payload.chip_uid, spool_id=payload.spool_id
+        )
+    except RfidTagConflict as exc:
+        raise _rfid_http_error(exc) from exc
+    except Exception as exc:
+        await db.rollback()
+        logger.error(
+            "FilaScan RFID tag resolve failed device_id=%s error_type=%s",
+            device_id,
+            type(exc).__name__,
+        )
+        raise _rfid_http_error(exc) from exc
+    logger.info(
+        "FilaScan RFID tag resolve device_id=%s status=%s spool_id=%s",
+        device_id,
+        result.status,
+        result.spool_id,
+    )
+    return result
 
 
 @router.post("/spools/{spool_id}/location", response_model=MoveLocationResponse)
