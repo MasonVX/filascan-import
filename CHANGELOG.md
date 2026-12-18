@@ -2,6 +2,12 @@
 
 All notable changes to this project are documented in this file.
 
+## [0.4.1]
+
+- Support explicitly confirmed sticker transfers between spools. Recheck
+  the previous owner and destination before changing either RFID slot.
+- Keep existing clients on the original add-only behavior.
+
 ## [0.4.0]
 
 - Add idempotent creation of unbound spools and a device-scoped pending web-write check.

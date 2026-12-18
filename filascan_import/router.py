@@ -150,7 +150,8 @@ async def check_rfid_tag(
     device_id = device.id
     try:
         result = await check_rfid_tag_binding(
-            db, spool_id=payload.spool_id, chip_uid=payload.chip_uid
+            db, spool_id=payload.spool_id, chip_uid=payload.chip_uid,
+            previous_spool_id=payload.previous_spool_id,
         )
     except (SpoolNotFound, RfidTagConflict) as exc:
         raise _rfid_http_error(exc) from exc
@@ -183,7 +184,8 @@ async def bind_written_rfid_tag(
     device_id = device.id
     try:
         result = await bind_rfid_tag(
-            db, spool_id=payload.spool_id, chip_uid=payload.chip_uid
+            db, spool_id=payload.spool_id, chip_uid=payload.chip_uid,
+            previous_spool_id=payload.previous_spool_id,
         )
     except (SpoolNotFound, RfidTagConflict) as exc:
         raise _rfid_http_error(exc) from exc

@@ -9,7 +9,7 @@ from an authorized FilaScan device. FilaScan only needs its existing Device toke
 the plugin performs the narrowly scoped inventory transaction without granting
 generic manufacturer, color, filament or spool CRUD scopes.
 
-Current plugin version: **0.4.0**
+Current plugin version: **0.4.1**
 
 Authorized devices can create an unbound spool with
 `POST /api/v1/devices/filascan/spools`. Supply `filament_id`, `location_id`,
@@ -96,6 +96,16 @@ spool or location before creating the spool. The endpoint returns `spool_id`.
 Retry the same payload with the same UUID after a timeout. The UID is bound
 separately after the scanner verifies the written sticker.
 
+### Reuse a sticker
+
+When status advertises `sticker_reuse`, an authorized scanner can explicitly
+supply `previous_spool_id` alongside the seven-byte `chip_uid` during creation,
+check and bind. The previous slot remains populated during creation and
+preflight. After NFC verification, bind transfers only this UID in one
+transaction. The other slot, both spool records and their external IDs remain
+intact. A location, ambiguous owner, changed source or full destination blocks
+the transfer. Older clients omit the field and retain add-only behavior.
+
 ### Native RFID binding
 
 ```http
@@ -113,7 +123,7 @@ resolve uses `{ "chip_uid": "04A1B2C3D4E5F6" }` and may also include
 the authenticated device to be explicitly allow-listed. Check is a
 non-reserving preflight. Firmware calls bind only after a successful tag write
 and read-back. Bind rechecks ownership, is idempotent for the same spool and
-UID, and returns `409` if the UID belongs to another spool or location or if
+UID. Without explicit reuse, it returns `409` if the UID belongs to another spool or location or if
 both tag slots are occupied. It never replaces an existing slot. Resolve
 returns the owning spool ID or `not_found`. FilaMan's native fields
 `rfid_uid` and `rfid_uid_2` back this feature; no weight or spool metadata is

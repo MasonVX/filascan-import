@@ -617,6 +617,10 @@ async def create_manual_spool(db: AsyncSession, data: CreateSpoolRequest) -> Cre
         "location_id": data.location_id,
         "filament_weight_g": data.filament_weight_g,
     }
+    if data.previous_spool_id is not None:
+        if not data.chip_uid or len(data.chip_uid) != 14:
+            raise ImportConflict("Sticker reuse requires a seven-byte UID")
+        fingerprint["previous_spool_id"] = data.previous_spool_id
     if data.chip_uid is not None:
         fingerprint["chip_uid"] = data.chip_uid
     try:
@@ -630,7 +634,10 @@ async def create_manual_spool(db: AsyncSession, data: CreateSpoolRequest) -> Cre
             return response
         if data.chip_uid is not None:
             spool_owners, location_owners = await _rfid_owners(db, data.chip_uid)
-            if spool_owners or location_owners:
+            if data.previous_spool_id is not None:
+                if location_owners or [owner.id for owner, _ in spool_owners] != [data.previous_spool_id]:
+                    raise ImportConflict("Sticker ownership changed")
+            elif spool_owners or location_owners:
                 raise ImportConflict(
                     "This RFID chip is already assigned to another spool or location"
                 )
@@ -1308,7 +1315,7 @@ async def _ensure_spool_can_receive_rfid(db: AsyncSession, spool: Spool) -> None
 
 
 async def check_rfid_tag_binding(
-    db: AsyncSession, *, spool_id: int, chip_uid: str
+    db: AsyncSession, *, spool_id: int, chip_uid: str, previous_spool_id: int | None = None
 ) -> RfidTagBindingResponse:
     """Check whether a tag may be written without reserving or changing it."""
     spool = await db.get(Spool, spool_id)
@@ -1322,6 +1329,12 @@ async def check_rfid_tag_binding(
     other_owners = [
         (owner, slot) for owner, slot in spool_owners if owner.id != spool_id
     ]
+    if previous_spool_id is not None:
+        if len(chip_uid) != 14 or previous_spool_id == spool_id or len(spool_owners) != 1:
+            raise RfidTagConflict("Invalid or ambiguous sticker owner")
+        if not matching and other_owners[0][0].id != previous_spool_id:
+            raise RfidTagConflict("Sticker ownership changed")
+        other_owners = []
     if other_owners or location_owners:
         raise RfidTagConflict(
             "This RFID chip is already assigned to another spool or location"
@@ -1346,9 +1359,9 @@ async def check_rfid_tag_binding(
 
 
 async def bind_rfid_tag(
-    db: AsyncSession, *, spool_id: int, chip_uid: str
+    db: AsyncSession, *, spool_id: int, chip_uid: str, previous_spool_id: int | None = None
 ) -> RfidTagBindingResponse:
-    """Bind only to an empty native slot, rechecking ownership after tag write."""
+    """Only transfer the explicitly named owner, and only into a free target slot."""
     try:
         await _lock_rfid_binding(db)
         result = await db.execute(
@@ -1357,35 +1370,22 @@ async def bind_rfid_tag(
         spool = result.scalar_one_or_none()
         if spool is None:
             raise SpoolNotFound(f"Spool #{spool_id} not found")
-        await _ensure_spool_can_receive_rfid(db, spool)
-
-        spool_owners, location_owners = await _rfid_owners(db, chip_uid)
-        matching = [
-            (owner, slot) for owner, slot in spool_owners if owner.id == spool_id
-        ]
-        other_owners = [
-            (owner, slot) for owner, slot in spool_owners if owner.id != spool_id
-        ]
-        if other_owners or location_owners:
-            raise RfidTagConflict(
-                "This RFID chip is already assigned to another spool or location"
-            )
-        if len(matching) > 1:
-            raise RfidTagConflict("This RFID chip appears in more than one slot on the spool")
-        if matching:
-            response = RfidTagBindingResponse(
-                status="already_bound",
-                spool_id=spool_id,
-                chip_uid=chip_uid,
-                slot=matching[0][1],
-            )
+        checked = await check_rfid_tag_binding(
+            db, spool_id=spool_id, chip_uid=chip_uid, previous_spool_id=previous_spool_id
+        )
+        if checked.status == "already_bound":
             await db.rollback()
-            return response
-
-        slots = _rfid_slots(spool)
-        free_slot = next((name for name, value in slots if not value), None)
-        if free_slot is None:
-            raise RfidTagConflict("Both RFID slots are already occupied")
+            return checked
+        free_slot = checked.slot
+        if previous_spool_id is not None:
+            source = await db.get(Spool, previous_spool_id, with_for_update=True, populate_existing=True)
+            if source is None:
+                raise RfidTagConflict("Sticker owner no longer exists")
+            slots = [slot for slot, uid in _rfid_slots(source) if _canonical_rfid_uid(uid) == chip_uid]
+            if len(slots) != 1:
+                raise RfidTagConflict("Sticker ownership changed")
+            setattr(source, slots[0], None)
+            await db.flush()
         setattr(spool, free_slot, chip_uid)
         await db.flush()
         await db.commit()
