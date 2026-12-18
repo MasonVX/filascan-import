@@ -104,6 +104,14 @@ class FilaScanPluginTests(unittest.IsolatedAsyncioTestCase):
         self.app.include_router(router_spools, prefix="/api/v1")
         self.app.include_router(router_locations, prefix="/api/v1")
         existing = (await self.import_request()).json()
+        url = "/api/v1/devices/filascan/catalog"
+        denied = await self.client.get(url, headers=self.device_header(2, "scale-secret"))
+        self.assertEqual(denied.status_code, 403)
+        index = await self.client.get(url, headers=self.device_header())
+        maker = index.json()["manufacturers"][0]
+        filtered = await self.client.get("/api/v1/filaments", headers=self.device_header(),
+            params={"manufacturer_id": maker["value"], "type": maker["materials"][0], "sort_by": "id"})
+        self.assertEqual(filtered.json()["items"][0]["id"], existing["filament_id"])
         for path in ["manufacturers", "filaments", "locations"]:
             response = await self.client.get(
                 f"/api/v1/{path}?page=1&page_size=1", headers=self.device_header()

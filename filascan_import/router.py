@@ -5,7 +5,10 @@ from datetime import datetime, timezone
 
 from fastapi import APIRouter, HTTPException, Query, Response, status
 
+from sqlalchemy import select
+
 from app.api.deps import DBSession
+from app.models import Filament, Manufacturer
 
 from . import __version__
 from .admin import admin_router
@@ -67,6 +70,20 @@ async def filascan_status(
     device: AuthorizedFilaScanDevice,
 ):
     return StatusResponse(version=__version__, device_id=device.id)
+
+
+@router.get("/catalog")
+async def catalog(db: DBSession, device: AuthorizedFilaScanDevice):
+    rows = await db.execute(
+        select(Manufacturer.id, Manufacturer.name, Filament.material_type)
+        .join(Filament, Filament.manufacturer_id == Manufacturer.id)
+        .distinct().order_by(Manufacturer.name, Filament.material_type)
+    )
+    makers = {}
+    for key, name, material in rows:
+        if material:
+            makers.setdefault(key, {"value": str(key), "label": name, "materials": []})["materials"].append(material)
+    return {"manufacturers": list(makers.values())}
 
 
 @router.post("/spools", response_model=CreateSpoolResponse)
