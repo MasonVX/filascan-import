@@ -1,6 +1,7 @@
 """Device-authenticated API routes for FilaScan imports."""
 
 import logging
+from datetime import datetime, timezone
 
 from fastapi import APIRouter, HTTPException, Query, Response, status
 
@@ -13,6 +14,8 @@ from .schemas import (
     ArchiveSpoolRequest,
     ArchiveSpoolResponse,
     BambuSpoolImport,
+    CreateSpoolRequest,
+    CreateSpoolResponse,
     ImportResponse,
     MoveLocationRequest,
     MoveLocationResponse,
@@ -22,6 +25,7 @@ from .schemas import (
     RfidTagResolveRequest,
     RfidTagResolveResponse,
     StatusResponse,
+    WebWriteResponse,
 )
 from .service import (
     ArchiveUnavailable,
@@ -34,6 +38,7 @@ from .service import (
     archive_spool,
     bind_rfid_tag,
     check_rfid_tag_binding,
+    create_manual_spool,
     import_bambu_spool,
     import_openprinttag_spool,
     move_spool_location,
@@ -62,6 +67,40 @@ async def filascan_status(
     device: AuthorizedFilaScanDevice,
 ):
     return StatusResponse(version=__version__, device_id=device.id)
+
+
+@router.post("/spools", response_model=CreateSpoolResponse)
+async def create_spool(payload: CreateSpoolRequest, response: Response, db: DBSession,
+                       device: AuthorizedFilaScanDevice):
+    device_id = device.id
+    try:
+        result = await create_manual_spool(db, payload)
+    except ImportConflict as exc:
+        raise HTTPException(409, detail={"code": "create_conflict", "message": str(exc)}) from exc
+    except InvalidStorageLocation as exc:
+        raise HTTPException(422, detail={"code": "invalid_storage_location", "message": str(exc)}) from exc
+    except ImportUnavailable as exc:
+        raise HTTPException(500, detail={"code": "create_unavailable", "message": str(exc)}) from exc
+    except Exception as exc:
+        await db.rollback()
+        logger.exception("FilaScan spool creation failed device_id=%s", device_id)
+        raise HTTPException(500, detail={"code": "create_failed", "message": "Spool creation failed"}) from exc
+    response.status_code = 201 if result.status == "created" else 200
+    return result
+
+
+@router.get("/web-write/{spool_id}", response_model=WebWriteResponse, response_model_exclude_none=True)
+async def web_write_pending(spool_id: int, device: AuthorizedFilaScanDevice):
+    result = (device.custom_fields or {}).get("last_write_result")
+    pending = False
+    if isinstance(result, dict) and result.get("status") == "pending" and result.get("spool_id") == spool_id and result.get("replace_slot") is None:
+        try:
+            timestamp = datetime.fromisoformat(result["timestamp"])
+            age = (datetime.now(timezone.utc) - timestamp).total_seconds()
+            pending = 0 <= age <= 90
+        except (KeyError, TypeError, ValueError):
+            pass
+    return WebWriteResponse(pending=pending, issued_at=result["timestamp"] if pending else None)
 
 
 def _rfid_http_error(exc: Exception) -> HTTPException:

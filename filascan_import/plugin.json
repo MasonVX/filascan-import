@@ -2,7 +2,7 @@
   "icon": "icon.svg",
   "plugin_key": "filascan_import",
   "name": "FilaScan Spool Import",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "description": "Imports decoded filament spool data received from authorized FilaScan devices.",
   "author": "MasonVX",
   "license": "MIT",
@@ -19,6 +19,8 @@
     "location_selection": true,
     "location_management": true,
     "spool_archiving": true,
-    "native_rfid_tag_binding": true
+    "native_rfid_tag_binding": true,
+    "create_spool": true,
+    "web_write": true
   }
 }

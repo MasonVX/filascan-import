@@ -9,7 +9,21 @@ from an authorized FilaScan device. FilaScan only needs its existing Device toke
 the plugin performs the narrowly scoped inventory transaction without granting
 generic manufacturer, color, filament or spool CRUD scopes.
 
-Current plugin version: **0.3.0**
+Current plugin version: **0.4.0**
+
+Authorized devices can create an unbound spool with
+`POST /api/v1/devices/filascan/spools`. Supply `filament_id`, `location_id`,
+`filament_weight_g` (net grams), and a unique UUID `request_id`. Reuse the
+same request ID and parameters after an uncertain response. The response
+contains `status` (created or existing) and `spool_id`. The catalog's
+default spool weight supplies the tare, with a 250 g fallback. Only new
+spools and user-managed locations are supported.
+
+`GET /api/v1/devices/filascan/web-write/{spool_id}` returns
+`pending: true` and the original `issued_at` timestamp only for the authorized device's matching pending write
+within 90 seconds, with no replacement slot requested. Otherwise it returns
+`pending: false` without `issued_at`. RFID binding remains a
+separate operation after the device confirms the write.
 
 ## Features
 

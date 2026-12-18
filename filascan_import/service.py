@@ -30,6 +30,8 @@ from app.utils.search import FUZZY_MATCH_THRESHOLD, fuzzy_token_score
 from .schemas import (
     ArchiveSpoolResponse,
     BambuSpoolImport,
+    CreateSpoolRequest,
+    CreateSpoolResponse,
     ImportResponse,
     MoveLocationResponse,
     OpenPrintTagSpoolImport,
@@ -605,6 +607,58 @@ async def _validate_storage_location(
 
     _assert_storage_location(location)
     return location
+
+
+async def create_manual_spool(db: AsyncSession, data: CreateSpoolRequest) -> CreateSpoolResponse:
+    """Create one unbound spool, using the request UUID for safe retries."""
+    external_id = f"filascan-request:{data.request_id}"
+    fingerprint = {
+        "filament_id": data.filament_id,
+        "location_id": data.location_id,
+        "filament_weight_g": data.filament_weight_g,
+    }
+    try:
+        await _lock_rfid_binding(db)
+        existing = await _load_spool(db, external_id)
+        if existing is not None:
+            if (existing.custom_fields or {}).get("filascan_create_request") != fingerprint:
+                raise ImportConflict("Request ID was used with different parameters")
+            response = CreateSpoolResponse(status="existing", spool_id=existing.id)
+            await db.rollback()
+            return response
+        await _validate_storage_location(db, data.location_id)
+        filament = await db.get(Filament, data.filament_id)
+        if filament is None:
+            raise ImportConflict("Selected filament does not exist")
+        status = await _resolve_status(db)
+        if status.key != "new":
+            raise ImportUnavailable("FilaMan has no new spool status")
+        tare = filament.default_spool_weight_g
+        if tare is None:
+            tare = 250
+        spool = Spool(
+            filament_id=filament.id,
+            location_id=data.location_id,
+            status_id=status.id,
+            external_id=external_id,
+            stocked_in_at=datetime.now(timezone.utc),
+            initial_total_weight_g=data.filament_weight_g + tare,
+            empty_spool_weight_g=tare,
+            remaining_weight_g=data.filament_weight_g,
+            spool_outer_diameter_mm=filament.spool_outer_diameter_mm,
+            spool_width_mm=filament.spool_width_mm,
+            spool_material=filament.spool_material,
+            custom_fields={"filascan_create_request": fingerprint},
+        )
+        db.add(spool)
+        await db.flush()
+        response = CreateSpoolResponse(status="created", spool_id=spool.id)
+        await db.commit()
+    except Exception:
+        await db.rollback()
+        raise
+    await _publish_changes()
+    return response
 
 
 async def move_spool_location(

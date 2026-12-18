@@ -2,6 +2,10 @@
 
 All notable changes to this project are documented in this file.
 
+## [0.4.0]
+
+- Add idempotent creation of unbound spools and a device-scoped pending web-write check.
+
 ## [0.3.0]
 
 ### Added

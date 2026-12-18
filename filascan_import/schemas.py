@@ -170,6 +170,27 @@ class StatusResponse(BaseModel):
     location_management: Literal[True] = True
     spool_archiving: Literal[True] = True
     native_rfid_tag_binding: Literal[True] = True
+    create_spool: Literal[True] = True
+    web_write: Literal[True] = True
+
+
+class CreateSpoolRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    filament_id: int = Field(gt=0)
+    location_id: int = Field(gt=0)
+    filament_weight_g: float = Field(gt=0, le=100_000, allow_inf_nan=False)
+    request_id: UUID
+
+
+class CreateSpoolResponse(BaseModel):
+    status: Literal["created", "existing"]
+    spool_id: int
+
+
+class WebWriteResponse(BaseModel):
+    pending: bool
+    issued_at: str | None = None
 
 
 class MoveLocationRequest(BaseModel):
