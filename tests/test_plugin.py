@@ -17,7 +17,7 @@ from sqlalchemy import event, func, select
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 from app.api import deps as deps_module
-from app.api.v1.filaments import router_filaments
+from app.api.v1.filaments import router as router_manufacturers, router_filaments
 from app.api.v1.devices import router as native_devices_router
 from app.api.v1.spools import router_spools, router_locations
 from app.core import middleware as middleware_module
@@ -100,10 +100,26 @@ def openprinttag_payload(**overrides):
 
 class FilaScanPluginTests(unittest.IsolatedAsyncioTestCase):
     async def test_catalog_access_without_native_creation_permission(self):
+        self.app.include_router(router_manufacturers, prefix="/api/v1")
         self.app.include_router(router_spools, prefix="/api/v1")
         self.app.include_router(router_locations, prefix="/api/v1")
         existing = (await self.import_request()).json()
-        for path in ["filaments", "filaments/types", "locations", f"spools/{existing['spool_id']}"]:
+        for path in ["manufacturers", "filaments", "locations"]:
+            response = await self.client.get(
+                f"/api/v1/{path}?page=1&page_size=1", headers=self.device_header()
+            )
+            self.assertEqual(response.status_code, 200, response.text)
+            self.assertGreater(response.json()["total"], 0)
+            item = response.json()["items"][0]
+            self.assertGreater(item["id"], 0)
+            if path == "filaments":
+                self.assertTrue(item["designation"])
+                self.assertTrue(item["material_type"])
+                self.assertTrue(item["manufacturer"]["name"])
+                self.assertTrue(item["colors"][0]["color"]["hex_code"])
+            else:
+                self.assertTrue(item["name"])
+        for path in ["filaments/types", f"spools/{existing['spool_id']}"]:
             response = await self.client.get(f"/api/v1/{path}", headers=self.device_header())
             self.assertEqual(response.status_code, 200, response.text)
         denied = await self.client.post("/api/v1/spools", headers=self.device_header(),
@@ -137,6 +153,49 @@ class FilaScanPluginTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(spool.remaining_weight_g, 850)
             self.assertEqual(spool.initial_total_weight_g, 850 + spool.empty_spool_weight_g)
             self.assertIsNone(spool.rfid_uid)
+
+    async def test_create_spool_chip_uid_conflicts_and_retry_after_binding(self):
+        imported = await self.import_request()
+        owner_id = imported.json()["spool_id"]
+        payload = {
+            "filament_id": imported.json()["filament_id"], "location_id": 1,
+            "filament_weight_g": 850,
+            "request_id": "8bc3b75d-4702-4c46-a9c1-2fc81ec03ebf",
+            "chip_uid": "04a1b2c3d4e5f6",
+        }
+        url = "/api/v1/devices/filascan/spools"
+        async def create(**changes):
+            return await self.client.post(url, json={**payload, **changes}, headers=self.device_header())
+
+        for invalid in ("00000000", "04:A1:B2:C3:D4:E5:F6", "123456789", "GGGGGGGG"):
+            self.assertEqual((await create(chip_uid=invalid)).status_code, 422)
+        async with self.sessions() as db:
+            owner = await db.get(Spool, owner_id)
+            owner.rfid_uid = "04:A1:B2:C3:D4:E5:F6"
+            await db.commit()
+        self.assertEqual((await create()).status_code, 409)
+        async with self.sessions() as db:
+            owner = await db.get(Spool, owner_id)
+            owner.rfid_uid = None
+            location = await db.get(Location, 1)
+            location.identifier = "04-A1-B2-C3-D4-E5-F6"
+            await db.commit()
+        self.assertEqual((await create()).status_code, 409)
+        async with self.sessions() as db:
+            location = await db.get(Location, 1)
+            location.identifier = "shelf-a"
+            await db.commit()
+        created = await create()
+        self.assertEqual(created.status_code, 201, created.text)
+        spool_id = created.json()["spool_id"]
+        async with self.sessions() as db:
+            spool = await db.get(Spool, spool_id)
+            self.assertIsNone(spool.rfid_uid)
+            await service_module.bind_rfid_tag(db, spool_id=spool_id, chip_uid="04A1B2C3D4E5F6")
+        retry = await create(chip_uid="04A1B2C3D4E5F6")
+        self.assertEqual(retry.status_code, 200, retry.text)
+        self.assertEqual(retry.json()["spool_id"], spool_id)
+        self.assertEqual((await create(chip_uid="04A1B2C3D4E5F7")).status_code, 409)
 
     async def test_concurrent_create_retries_share_one_spool(self):
         imported = await self.import_request()

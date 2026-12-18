@@ -87,6 +87,15 @@ OpenPrintTag uses the same endpoint with `type=openprinttag`. It maps only data
 with a native FilaMan destination: spool identity, manufacturer, material,
 colors, weight, diameter, product URL and location.
 
+### Create a spool from the scanner
+
+An authorized scanner can send `POST /api/v1/devices/filascan/spools` with
+`filament_id`, `location_id`, `filament_weight_g` and a UUID in `request_id`.
+The scanner includes `chip_uid` to reject a sticker already assigned to a
+spool or location before creating the spool. The endpoint returns `spool_id`.
+Retry the same payload with the same UUID after a timeout. The UID is bound
+separately after the scanner verifies the written sticker.
+
 ### Native RFID binding
 
 ```http

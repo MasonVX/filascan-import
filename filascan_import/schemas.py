@@ -181,6 +181,14 @@ class CreateSpoolRequest(BaseModel):
     location_id: int = Field(gt=0)
     filament_weight_g: float = Field(gt=0, le=100_000, allow_inf_nan=False)
     request_id: UUID
+    chip_uid: str | None = Field(default=None, min_length=8, max_length=20)
+
+    @field_validator("chip_uid")
+    @classmethod
+    def canonical_chip_uid(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        return RfidTagCheckRequest.canonical_chip_uid(value)
 
 
 class CreateSpoolResponse(BaseModel):

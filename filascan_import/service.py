@@ -617,6 +617,8 @@ async def create_manual_spool(db: AsyncSession, data: CreateSpoolRequest) -> Cre
         "location_id": data.location_id,
         "filament_weight_g": data.filament_weight_g,
     }
+    if data.chip_uid is not None:
+        fingerprint["chip_uid"] = data.chip_uid
     try:
         await _lock_rfid_binding(db)
         existing = await _load_spool(db, external_id)
@@ -626,6 +628,12 @@ async def create_manual_spool(db: AsyncSession, data: CreateSpoolRequest) -> Cre
             response = CreateSpoolResponse(status="existing", spool_id=existing.id)
             await db.rollback()
             return response
+        if data.chip_uid is not None:
+            spool_owners, location_owners = await _rfid_owners(db, data.chip_uid)
+            if spool_owners or location_owners:
+                raise ImportConflict(
+                    "This RFID chip is already assigned to another spool or location"
+                )
         await _validate_storage_location(db, data.location_id)
         filament = await db.get(Filament, data.filament_id)
         if filament is None:
