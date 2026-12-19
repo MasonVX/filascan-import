@@ -1,6 +1,6 @@
 # Release checklist
 
-The repository is prepared for `filascan-import-v0.3.0`.
+The repository is prepared for `filascan-import-v0.4.2`.
 The workflow publishes this version as a GitHub pre-release for the NFC
 firmware beta. The stable release remains the default GitHub download.
 
@@ -13,13 +13,13 @@ firmware beta. The stable release remains the default GitHub download.
    python3 scripts/build_release.py
    ```
 
-4. Inspect `dist/filascan-import-0.3.0.zip` and its SHA-256 file.
+4. Inspect `dist/filascan-import-0.4.2.zip` and its SHA-256 file.
 5. Open a release pull request against `main`, then merge it after review and CI.
 6. From the reviewed version commit on `main`, create and push the release tag:
 
    ```bash
-   git tag -a filascan-import-v0.3.0 -m "FilaScan Import 0.3.0"
-   git push origin filascan-import-v0.3.0
+   git tag -a filascan-import-v0.4.2 -m "FilaScan Import 0.4.2"
+   git push origin filascan-import-v0.4.2
    ```
 
 The release workflow reruns the tests, validates the tag against the manifest,

@@ -9,7 +9,21 @@ from an authorized FilaScan device. FilaScan only needs its existing Device toke
 the plugin performs the narrowly scoped inventory transaction without granting
 generic manufacturer, color, filament or spool CRUD scopes.
 
-Current plugin version: **0.3.0**
+[Preview 0.4.2](https://github.com/MasonVX/filascan-import/releases/tag/filascan-import-v0.4.2) · [Stable download](https://github.com/MasonVX/filascan-import/releases/latest)
+
+Authorized devices can create an unbound spool with
+`POST /api/v1/devices/filascan/spools`. Supply `filament_id`, `location_id`,
+`filament_weight_g` (net grams), and a unique UUID `request_id`. Reuse the
+same request ID and parameters after an uncertain response. The response
+contains `status` (created or existing) and `spool_id`. The catalog's
+default spool weight supplies the tare, with a 250 g fallback. Only new
+spools and user-managed locations are supported.
+
+`GET /api/v1/devices/filascan/web-write/{spool_id}` returns
+`pending: true` and the original `issued_at` timestamp only for the authorized device's matching pending write
+within 90 seconds, with no replacement slot requested. Otherwise it returns
+`pending: false` without `issued_at`. RFID binding remains a
+separate operation after the device confirms the write.
 
 ## Features
 
@@ -73,6 +87,31 @@ OpenPrintTag uses the same endpoint with `type=openprinttag`. It maps only data
 with a native FilaMan destination: spool identity, manufacturer, material,
 colors, weight, diameter, product URL and location.
 
+### Create a spool from the scanner
+
+An authorized scanner can send `POST /api/v1/devices/filascan/spools` with
+`filament_id`, `location_id`, `filament_weight_g` and a UUID in `request_id`.
+The scanner includes `chip_uid` to reject a sticker already assigned to a
+spool or location before creating the spool. The endpoint returns `spool_id`.
+Retry the same payload with the same UUID after a timeout. The UID is bound
+separately after the scanner verifies the written sticker.
+
+### Reuse a sticker
+
+With `sticker_clear` (0.4.2+), the scanner checks ownership at
+`POST /devices/filascan/rfid-tags/release` with `verified_empty=false`.
+Only after explicit confirmation, erasing the FilaScan record and verifying
+readback does it send `verified_empty=true` to release the single matching
+UID. Active and archived spools keep their history and other identifiers.
+
+When status advertises `sticker_reuse`, an authorized scanner can explicitly
+supply `previous_spool_id` alongside the seven-byte `chip_uid` during creation,
+check and bind. The previous slot remains populated during creation and
+preflight. After NFC verification, bind transfers only this UID in one
+transaction. The other slot, both spool records and their external IDs remain
+intact. A location, ambiguous owner, changed source or full destination blocks
+the transfer. Older clients omit the field and retain add-only behavior.
+
 ### Native RFID binding
 
 ```http
@@ -90,7 +129,7 @@ resolve uses `{ "chip_uid": "04A1B2C3D4E5F6" }` and may also include
 the authenticated device to be explicitly allow-listed. Check is a
 non-reserving preflight. Firmware calls bind only after a successful tag write
 and read-back. Bind rechecks ownership, is idempotent for the same spool and
-UID, and returns `409` if the UID belongs to another spool or location or if
+UID. Without explicit reuse, it returns `409` if the UID belongs to another spool or location or if
 both tag slots are occupied. It never replaces an existing slot. Resolve
 returns the owning spool ID or `not_found`. FilaMan's native fields
 `rfid_uid` and `rfid_uid_2` back this feature; no weight or spool metadata is

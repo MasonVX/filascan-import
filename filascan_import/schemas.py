@@ -170,6 +170,38 @@ class StatusResponse(BaseModel):
     location_management: Literal[True] = True
     spool_archiving: Literal[True] = True
     native_rfid_tag_binding: Literal[True] = True
+    sticker_reuse: Literal[True] = True
+    sticker_clear: Literal[True] = True
+    create_spool: Literal[True] = True
+    web_write: Literal[True] = True
+
+
+class CreateSpoolRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    filament_id: int = Field(gt=0)
+    location_id: int = Field(gt=0)
+    filament_weight_g: float = Field(gt=0, le=100_000, allow_inf_nan=False)
+    request_id: UUID
+    previous_spool_id: int | None = Field(default=None, gt=0)
+    chip_uid: str | None = Field(default=None, min_length=8, max_length=20)
+
+    @field_validator("chip_uid")
+    @classmethod
+    def canonical_chip_uid(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        return RfidTagCheckRequest.canonical_chip_uid(value)
+
+
+class CreateSpoolResponse(BaseModel):
+    status: Literal["created", "existing"]
+    spool_id: int
+
+
+class WebWriteResponse(BaseModel):
+    pending: bool
+    issued_at: str | None = None
 
 
 class MoveLocationRequest(BaseModel):
@@ -200,6 +232,7 @@ class RfidTagCheckRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     spool_id: int = Field(gt=0)
+    previous_spool_id: int | None = Field(default=None, gt=0)
     chip_uid: str = Field(min_length=8, max_length=20)
 
     @field_validator("chip_uid")
@@ -227,6 +260,12 @@ class RfidTagResolveRequest(BaseModel):
     @classmethod
     def canonical_chip_uid(cls, value: str) -> str:
         return RfidTagCheckRequest.canonical_chip_uid(value)
+
+
+class StickerReleaseRequest(RfidTagResolveRequest):
+    spool_id: int = Field(gt=0)
+    chip_uid: str = Field(min_length=14, max_length=14)
+    verified_empty: bool = Field(strict=True)
 
 
 class RfidTagBindingResponse(BaseModel):

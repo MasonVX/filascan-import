@@ -1,10 +1,14 @@
 """Device-authenticated API routes for FilaScan imports."""
 
 import logging
+from datetime import datetime, timezone
 
 from fastapi import APIRouter, HTTPException, Query, Response, status
 
+from sqlalchemy import select
+
 from app.api.deps import DBSession
+from app.models import Filament, Manufacturer
 
 from . import __version__
 from .admin import admin_router
@@ -13,15 +17,19 @@ from .schemas import (
     ArchiveSpoolRequest,
     ArchiveSpoolResponse,
     BambuSpoolImport,
+    CreateSpoolRequest,
+    CreateSpoolResponse,
     ImportResponse,
     MoveLocationRequest,
     MoveLocationResponse,
     OpenPrintTagSpoolImport,
+    StickerReleaseRequest,
     RfidTagCheckRequest,
     RfidTagBindingResponse,
     RfidTagResolveRequest,
     RfidTagResolveResponse,
     StatusResponse,
+    WebWriteResponse,
 )
 from .service import (
     ArchiveUnavailable,
@@ -34,10 +42,12 @@ from .service import (
     archive_spool,
     bind_rfid_tag,
     check_rfid_tag_binding,
+    create_manual_spool,
     import_bambu_spool,
     import_openprinttag_spool,
     move_spool_location,
     resolve_rfid_tag,
+    release_sticker,
 )
 
 
@@ -62,6 +72,54 @@ async def filascan_status(
     device: AuthorizedFilaScanDevice,
 ):
     return StatusResponse(version=__version__, device_id=device.id)
+
+
+@router.get("/catalog")
+async def catalog(db: DBSession, device: AuthorizedFilaScanDevice):
+    rows = await db.execute(
+        select(Manufacturer.id, Manufacturer.name, Filament.material_type)
+        .join(Filament, Filament.manufacturer_id == Manufacturer.id)
+        .distinct().order_by(Manufacturer.name, Filament.material_type)
+    )
+    makers = {}
+    for key, name, material in rows:
+        if material:
+            makers.setdefault(key, {"value": str(key), "label": name, "materials": []})["materials"].append(material)
+    return {"manufacturers": list(makers.values())}
+
+
+@router.post("/spools", response_model=CreateSpoolResponse)
+async def create_spool(payload: CreateSpoolRequest, response: Response, db: DBSession,
+                       device: AuthorizedFilaScanDevice):
+    device_id = device.id
+    try:
+        result = await create_manual_spool(db, payload)
+    except ImportConflict as exc:
+        raise HTTPException(409, detail={"code": "create_conflict", "message": str(exc)}) from exc
+    except InvalidStorageLocation as exc:
+        raise HTTPException(422, detail={"code": "invalid_storage_location", "message": str(exc)}) from exc
+    except ImportUnavailable as exc:
+        raise HTTPException(500, detail={"code": "create_unavailable", "message": str(exc)}) from exc
+    except Exception as exc:
+        await db.rollback()
+        logger.exception("FilaScan spool creation failed device_id=%s", device_id)
+        raise HTTPException(500, detail={"code": "create_failed", "message": "Spool creation failed"}) from exc
+    response.status_code = 201 if result.status == "created" else 200
+    return result
+
+
+@router.get("/web-write/{spool_id}", response_model=WebWriteResponse, response_model_exclude_none=True)
+async def web_write_pending(spool_id: int, device: AuthorizedFilaScanDevice):
+    result = (device.custom_fields or {}).get("last_write_result")
+    pending = False
+    if isinstance(result, dict) and result.get("status") == "pending" and result.get("spool_id") == spool_id and result.get("replace_slot") is None:
+        try:
+            timestamp = datetime.fromisoformat(result["timestamp"])
+            age = (datetime.now(timezone.utc) - timestamp).total_seconds()
+            pending = 0 <= age <= 90
+        except (KeyError, TypeError, ValueError):
+            pass
+    return WebWriteResponse(pending=pending, issued_at=result["timestamp"] if pending else None)
 
 
 def _rfid_http_error(exc: Exception) -> HTTPException:
@@ -94,7 +152,8 @@ async def check_rfid_tag(
     device_id = device.id
     try:
         result = await check_rfid_tag_binding(
-            db, spool_id=payload.spool_id, chip_uid=payload.chip_uid
+            db, spool_id=payload.spool_id, chip_uid=payload.chip_uid,
+            previous_spool_id=payload.previous_spool_id,
         )
     except (SpoolNotFound, RfidTagConflict) as exc:
         raise _rfid_http_error(exc) from exc
@@ -127,7 +186,8 @@ async def bind_written_rfid_tag(
     device_id = device.id
     try:
         result = await bind_rfid_tag(
-            db, spool_id=payload.spool_id, chip_uid=payload.chip_uid
+            db, spool_id=payload.spool_id, chip_uid=payload.chip_uid,
+            previous_spool_id=payload.previous_spool_id,
         )
     except (SpoolNotFound, RfidTagConflict) as exc:
         raise _rfid_http_error(exc) from exc
@@ -147,6 +207,25 @@ async def bind_written_rfid_tag(
         result.slot,
     )
     return result
+
+
+@router.post("/rfid-tags/release")
+async def release_verified_sticker(
+    payload: StickerReleaseRequest,
+    db: DBSession,
+    device: AuthorizedFilaScanDevice,
+):
+    """Check ownership, then release only after the scanner verifies an empty sticker."""
+    try:
+        await release_sticker(db, spool_id=payload.spool_id, chip_uid=payload.chip_uid,
+                              verified_empty=payload.verified_empty)
+    except (SpoolNotFound, RfidTagConflict) as exc:
+        raise _rfid_http_error(exc) from exc
+    except Exception as exc:
+        await db.rollback()
+        raise _rfid_http_error(exc) from exc
+    return {"status": "released" if payload.verified_empty else "ready",
+            "spool_id": payload.spool_id, "chip_uid": payload.chip_uid}
 
 
 @router.post("/rfid-tags/resolve", response_model=RfidTagResolveResponse)
