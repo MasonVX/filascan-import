@@ -9,7 +9,7 @@ from an authorized FilaScan device. FilaScan only needs its existing Device toke
 the plugin performs the narrowly scoped inventory transaction without granting
 generic manufacturer, color, filament or spool CRUD scopes.
 
-Current plugin version: **0.4.2**
+[Preview 0.4.2](https://github.com/MasonVX/filascan-import/releases/tag/filascan-import-v0.4.2) · [Stable download](https://github.com/MasonVX/filascan-import/releases/latest)
 
 Authorized devices can create an unbound spool with
 `POST /api/v1/devices/filascan/spools`. Supply `filament_id`, `location_id`,
