@@ -9,7 +9,7 @@ from an authorized FilaScan device. FilaScan only needs its existing Device toke
 the plugin performs the narrowly scoped inventory transaction without granting
 generic manufacturer, color, filament or spool CRUD scopes.
 
-Current plugin version: **0.4.1**
+Current plugin version: **0.4.2**
 
 Authorized devices can create an unbound spool with
 `POST /api/v1/devices/filascan/spools`. Supply `filament_id`, `location_id`,
@@ -97,6 +97,12 @@ Retry the same payload with the same UUID after a timeout. The UID is bound
 separately after the scanner verifies the written sticker.
 
 ### Reuse a sticker
+
+With `sticker_clear` (0.4.2+), the scanner checks ownership at
+`POST /devices/filascan/rfid-tags/release` with `verified_empty=false`.
+Only after explicit confirmation, erasing the FilaScan record and verifying
+readback does it send `verified_empty=true` to release the single matching
+UID. Active and archived spools keep their history and other identifiers.
 
 When status advertises `sticker_reuse`, an authorized scanner can explicitly
 supply `previous_spool_id` alongside the seven-byte `chip_uid` during creation,

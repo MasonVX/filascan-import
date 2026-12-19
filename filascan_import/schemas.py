@@ -171,6 +171,7 @@ class StatusResponse(BaseModel):
     spool_archiving: Literal[True] = True
     native_rfid_tag_binding: Literal[True] = True
     sticker_reuse: Literal[True] = True
+    sticker_clear: Literal[True] = True
     create_spool: Literal[True] = True
     web_write: Literal[True] = True
 
@@ -259,6 +260,12 @@ class RfidTagResolveRequest(BaseModel):
     @classmethod
     def canonical_chip_uid(cls, value: str) -> str:
         return RfidTagCheckRequest.canonical_chip_uid(value)
+
+
+class StickerReleaseRequest(RfidTagResolveRequest):
+    spool_id: int = Field(gt=0)
+    chip_uid: str = Field(min_length=14, max_length=14)
+    verified_empty: bool = Field(strict=True)
 
 
 class RfidTagBindingResponse(BaseModel):

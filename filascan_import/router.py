@@ -23,6 +23,7 @@ from .schemas import (
     MoveLocationRequest,
     MoveLocationResponse,
     OpenPrintTagSpoolImport,
+    StickerReleaseRequest,
     RfidTagCheckRequest,
     RfidTagBindingResponse,
     RfidTagResolveRequest,
@@ -46,6 +47,7 @@ from .service import (
     import_openprinttag_spool,
     move_spool_location,
     resolve_rfid_tag,
+    release_sticker,
 )
 
 
@@ -205,6 +207,25 @@ async def bind_written_rfid_tag(
         result.slot,
     )
     return result
+
+
+@router.post("/rfid-tags/release")
+async def release_verified_sticker(
+    payload: StickerReleaseRequest,
+    db: DBSession,
+    device: AuthorizedFilaScanDevice,
+):
+    """Check ownership, then release only after the scanner verifies an empty sticker."""
+    try:
+        await release_sticker(db, spool_id=payload.spool_id, chip_uid=payload.chip_uid,
+                              verified_empty=payload.verified_empty)
+    except (SpoolNotFound, RfidTagConflict) as exc:
+        raise _rfid_http_error(exc) from exc
+    except Exception as exc:
+        await db.rollback()
+        raise _rfid_http_error(exc) from exc
+    return {"status": "released" if payload.verified_empty else "ready",
+            "spool_id": payload.spool_id, "chip_uid": payload.chip_uid}
 
 
 @router.post("/rfid-tags/resolve", response_model=RfidTagResolveResponse)

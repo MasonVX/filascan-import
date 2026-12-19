@@ -411,7 +411,7 @@ class FilaScanPluginTests(unittest.IsolatedAsyncioTestCase):
             {
                 "status": "ready",
                 "plugin": "filascan_import",
-                "version": "0.4.1",
+                "version": "0.4.2",
                 "device_id": 1,
                 "bambu_import": True,
                 "openprinttag_import": True,
@@ -420,6 +420,7 @@ class FilaScanPluginTests(unittest.IsolatedAsyncioTestCase):
                 "spool_archiving": True,
                 "native_rfid_tag_binding": True,
                 "sticker_reuse": True,
+                "sticker_clear": True,
                 "create_spool": True,
                 "web_write": True,
             },
@@ -478,6 +479,41 @@ class FilaScanPluginTests(unittest.IsolatedAsyncioTestCase):
             spool = await db.get(Spool, spool_id)
             self.assertEqual(spool.rfid_uid, "04A1B2C3D4E5F6")
             self.assertEqual(spool.remaining_weight_g, 321)
+
+    async def test_clear_only_the_confirmed_slot_on_active_or_archived_spools(self):
+        uid, other = "04AABBCCDDEEFF", "04010203040506"
+        route = "/api/v1/devices/filascan/rfid-tags/release"
+        for archived in (False, True):
+            sid = await self.create_imported_spool(("B" if archived else "A") * 32)
+            async with self.sessions() as db:
+                row = await db.get(Spool, sid)
+                row.rfid_uid, row.rfid_uid_2 = other, uid
+                original = row.external_id
+                await db.commit()
+            if archived:
+                response = await self.client.post(f"/api/v1/devices/filascan/spools/{sid}/archive",
+                                                  headers=self.device_header(), json={})
+                self.assertEqual(response.status_code, 200)
+            async def send(verified=False, **extra):
+                return await self.client.post(route, headers=self.device_header(), json={
+                    "chip_uid": uid, "spool_id": sid, "verified_empty": verified, **extra})
+            self.assertEqual((await send()).json()["status"], "ready")
+            self.assertEqual((await send(True, chip_uid="04010203")).status_code, 422)
+            self.assertEqual((await send("true")).status_code, 422)
+            self.assertEqual((await send(True, spool_id=999999)).status_code, 404)
+            async with self.sessions() as db:
+                row = await db.get(Spool, sid)
+                self.assertEqual(row.rfid_uid_2, uid)
+                before = row.status_id
+            for _ in range(2):
+                self.assertEqual((await send(True)).json()["status"], "released")
+            self.assertEqual((await send()).status_code, 409)
+            async with self.sessions() as db:
+                row = await db.get(Spool, sid)
+                self.assertEqual((row.rfid_uid, row.rfid_uid_2, row.external_id, row.status_id),
+                                 (other, None, original, before))
+                row.rfid_uid = None
+                await db.commit()
 
     async def test_reuse_requires_exact_owner_and_free_slot(self):
         old = await self.create_imported_spool()
@@ -2030,7 +2066,7 @@ class PluginPackageTests(unittest.TestCase):
         plugin_dir = Path(__file__).resolve().parents[1] / "filascan_import"
         manifest = json.loads((plugin_dir / "plugin.json").read_text())
         self.assertEqual(manifest["plugin_key"], "filascan_import")
-        self.assertEqual(manifest["version"], "0.4.1")
+        self.assertEqual(manifest["version"], "0.4.2")
         self.assertEqual(
             manifest["homepage"], "https://github.com/MasonVX/filascan-import"
         )
@@ -2097,7 +2133,7 @@ class PluginPackageTests(unittest.TestCase):
                 text=True,
             )
 
-            archive_path = output_dir / "filascan-import-0.4.1.zip"
+            archive_path = output_dir / "filascan-import-0.4.2.zip"
             checksum_path = archive_path.with_suffix(".zip.sha256")
             self.assertTrue(archive_path.is_file())
             self.assertTrue(checksum_path.is_file())

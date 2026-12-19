@@ -2,6 +2,11 @@
 
 All notable changes to this project are documented in this file.
 
+## [0.4.2]
+
+- Release one verified FilaScan sticker from an active or archived spool.
+  Preserve the second UID, external ID, spool status and history.
+
 ## [0.4.1]
 
 - Support explicitly confirmed sticker transfers between spools. Recheck
