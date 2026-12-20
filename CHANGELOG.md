@@ -2,6 +2,11 @@
 
 All notable changes to this project are documented in this file.
 
+## [0.5.0] - Unreleased
+
+- Arm automatic printer slot assignment from an authorized FilaScan scan using
+  the device's existing switch and timeout, without a scale measurement.
+
 ## [0.4.2]
 
 - Release one verified FilaScan sticker from an active or archived spool.

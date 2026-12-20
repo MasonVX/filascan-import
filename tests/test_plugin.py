@@ -411,7 +411,7 @@ class FilaScanPluginTests(unittest.IsolatedAsyncioTestCase):
             {
                 "status": "ready",
                 "plugin": "filascan_import",
-                "version": "0.4.2",
+                "version": "0.5.0",
                 "device_id": 1,
                 "bambu_import": True,
                 "openprinttag_import": True,
@@ -423,8 +423,70 @@ class FilaScanPluginTests(unittest.IsolatedAsyncioTestCase):
                 "sticker_clear": True,
                 "create_spool": True,
                 "web_write": True,
+                "auto_assign": False,
             },
         )
+
+    async def enable_auto_assign(self):
+        async with self.sessions() as db:
+            device = await db.get(Device, 1)
+            device.auto_assign_enabled = True
+            device.auto_assign_timeout = 37
+            await db.commit()
+
+    async def test_auto_assign_device_switch_and_primary_proxy(self):
+        path = "/api/v1/devices/filascan/spools/4/auto-assign"
+        headers = self.device_header()
+        with patch("app.api.v1.devices._is_primary_worker", return_value=False), patch(
+            "app.api.v1.printers._proxy_to_primary", return_value={"armed": True}
+        ) as proxy:
+            result = await self.client.post(path, headers=headers)
+            self.assertEqual(result.json(), {"armed": False})
+            await self.enable_auto_assign()
+            denied = await self.client.post(path, headers=self.device_header(2))
+            self.assertIn(denied.status_code, (401, 403))
+            proxy.assert_not_awaited()
+            status = await self.client.get("/api/v1/devices/filascan/status", headers=headers)
+            self.assertTrue(status.json()["auto_assign"])
+            result = await self.client.post(path, headers=headers)
+            self.assertEqual(result.json(), {"armed": True})
+            self.assertEqual(proxy.await_args.kwargs["path"], path)
+
+    async def test_auto_assign_read_only_without_measurement(self):
+        from app.plugins.manager import plugin_manager
+        from unittest.mock import Mock
+
+        spool_id = await self.create_imported_spool()
+        path = f"/api/v1/devices/filascan/spools/{spool_id}/auto-assign"
+        await self.enable_auto_assign()
+        async with self.sessions() as db:
+            spool = await db.get(Spool, spool_id)
+            before = (spool.remaining_weight_g, spool.location_id, spool.opened_at)
+        driver = Mock()
+        driver.health.return_value = {"connected": True, "read_only": True}
+        driver.assign_pending_spool = AsyncMock()
+        second = Mock()
+        second.health.return_value = {"connected": True}
+        second.assign_pending_spool = AsyncMock()
+        with patch("app.api.v1.devices._is_primary_worker", return_value=True), patch.object(
+            plugin_manager, "drivers", {3: driver, 4: second}
+        ), patch.object(plugin_manager, "enrich_filament_data",
+                        side_effect=lambda **kw: kw["filament_data"]):
+            result = await self.client.post(path, headers=self.device_header())
+            self.assertEqual(result.json(), {"armed": True})
+            second.assign_pending_spool.assert_not_awaited()
+            args = driver.assign_pending_spool.await_args.kwargs
+            self.assertEqual(args["spool_id"], spool_id)
+            self.assertEqual(args["timeout_seconds"], 37)
+            self.assertTrue(args["filament_data"]["material_type"])
+            async with self.sessions() as db:
+                spool = await db.get(Spool, spool_id)
+                self.assertEqual(before, (spool.remaining_weight_g, spool.location_id, spool.opened_at))
+                spool.archived_at = datetime.now(timezone.utc)
+                await db.commit()
+            result = await self.client.post(path, headers=self.device_header())
+            self.assertEqual(result.status_code, 409)
+            driver.assign_pending_spool.assert_awaited_once()
 
     async def create_imported_spool(self, tray_uuid=TRAY_UUID):
         response = await self.import_request(spool_payload(external_id=tray_uuid))
@@ -2066,7 +2128,7 @@ class PluginPackageTests(unittest.TestCase):
         plugin_dir = Path(__file__).resolve().parents[1] / "filascan_import"
         manifest = json.loads((plugin_dir / "plugin.json").read_text())
         self.assertEqual(manifest["plugin_key"], "filascan_import")
-        self.assertEqual(manifest["version"], "0.4.2")
+        self.assertEqual(manifest["version"], "0.5.0")
         self.assertEqual(
             manifest["homepage"], "https://github.com/MasonVX/filascan-import"
         )
@@ -2133,7 +2195,7 @@ class PluginPackageTests(unittest.TestCase):
                 text=True,
             )
 
-            archive_path = output_dir / "filascan-import-0.4.2.zip"
+            archive_path = output_dir / "filascan-import-0.5.0.zip"
             checksum_path = archive_path.with_suffix(".zip.sha256")
             self.assertTrue(archive_path.is_file())
             self.assertTrue(checksum_path.is_file())

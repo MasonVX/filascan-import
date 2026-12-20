@@ -174,6 +174,7 @@ class StatusResponse(BaseModel):
     sticker_clear: Literal[True] = True
     create_spool: Literal[True] = True
     web_write: Literal[True] = True
+    auto_assign: bool = False
 
 
 class CreateSpoolRequest(BaseModel):
