@@ -9,7 +9,16 @@ from an authorized FilaScan device. FilaScan only needs its existing Device toke
 the plugin performs the narrowly scoped inventory transaction without granting
 generic manufacturer, color, filament or spool CRUD scopes.
 
-[Preview 0.4.2](https://github.com/MasonVX/filascan-import/releases/tag/filascan-import-v0.4.2) · [Stable download](https://github.com/MasonVX/filascan-import/releases/latest)
+[Preview 0.5.0](https://github.com/MasonVX/filascan-import/releases/tag/filascan-import-v0.5.0) · [Stable download](https://github.com/MasonVX/filascan-import/releases/latest)
+
+With 0.5.0 and compatible firmware, enabling Auto-assignment on the FilaMan device
+advertises `auto_assign` in the status response. After an online scan the device
+calls `POST /api/v1/devices/filascan/spools/{spool_id}/auto-assign` with `{}`.
+The plugin rechecks the device setting, loads the active spool from FilaMan and
+uses the configured timeout. An `armed` response means a connected printer driver
+accepted the pending scan. No weight or opening event is recorded. Drivers that
+support a shared claim can wait together. Otherwise only the first eligible
+driver is armed. Printer writes follow the driver's read-only setting.
 
 Authorized devices can create an unbound spool with
 `POST /api/v1/devices/filascan/spools`. Supply `filament_id`, `location_id`,

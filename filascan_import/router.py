@@ -3,7 +3,7 @@
 import logging
 from datetime import datetime, timezone
 
-from fastapi import APIRouter, HTTPException, Query, Response, status
+from fastapi import APIRouter, HTTPException, Query, Request, Response, status
 
 from sqlalchemy import select
 
@@ -12,6 +12,7 @@ from app.models import Filament, Manufacturer
 
 from . import __version__
 from .admin import admin_router
+from .auto_assign import arm_scan
 from .auth import AuthorizedFilaScanDevice
 from .schemas import (
     ArchiveSpoolRequest,
@@ -71,7 +72,26 @@ def _validate_spool_type(spool_type: str | None) -> None:
 async def filascan_status(
     device: AuthorizedFilaScanDevice,
 ):
-    return StatusResponse(version=__version__, device_id=device.id)
+    return StatusResponse(version=__version__, device_id=device.id,
+                          auto_assign=bool(getattr(device, "auto_assign_enabled", False)))
+
+
+@router.post("/spools/{spool_id}/auto-assign")
+async def auto_assign(spool_id: int, request: Request, db: DBSession,
+                      device: AuthorizedFilaScanDevice):
+    if not getattr(device, "auto_assign_enabled", False):
+        return {"armed": False}
+    from app.api.v1.devices import _is_primary_worker
+
+    if not _is_primary_worker():
+        from app.api.v1.printers import _proxy_to_primary
+
+        return await _proxy_to_primary(
+            request, method="POST",
+            path=f"/api/v1/devices/filascan/spools/{spool_id}/auto-assign",
+            json_body={},
+        )
+    return {"armed": await arm_scan(db, spool_id, device.auto_assign_timeout or 60)}
 
 
 @router.get("/catalog")
