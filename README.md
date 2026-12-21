@@ -107,6 +107,10 @@ separately after the scanner verifies the written sticker.
 
 ### Reuse a sticker
 
+With `location_sticker_clear` (0.6.0+), the scanner checks the location ID and chip UID at
+`POST /api/v1/devices/filascan/rfid-tags/release-location` before clearing the sticker.
+Only a verified empty sticker releases the matching identifier on a regular storage location.
+
 With `sticker_clear` (0.4.2+), the scanner checks ownership at
 `POST /devices/filascan/rfid-tags/release` with `verified_empty=false`.
 Only after explicit confirmation, erasing the FilaScan record and verifying

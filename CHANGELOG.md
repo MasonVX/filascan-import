@@ -2,6 +2,10 @@
 
 All notable changes to this project are documented in this file.
 
+## [0.6.0]
+
+- Release a verified location sticker while keeping the location and its spools.
+
 ## [0.5.0]
 
 - Arm automatic printer slot assignment from an authorized FilaScan scan using

@@ -1414,6 +1414,31 @@ async def bind_rfid_tag(
         raise
 
 
+async def release_location_sticker(
+    db: AsyncSession, *, location_id: int, chip_uid: str, verified_empty: bool
+) -> None:
+    if verified_empty:
+        await _lock_rfid_binding(db)
+    location = await db.get(Location, location_id, with_for_update=verified_empty, populate_existing=True)
+    if location is None:
+        raise RfidTagConflict("Unknown location")
+    _assert_storage_location(location)
+    owners, locations = await _rfid_owners(db, chip_uid)
+    if owners or len(chip_uid) != 14:
+        raise RfidTagConflict("Not a location sticker")
+    if verified_empty and not locations and location.identifier is None:
+        return  # Lost response after commit.
+    if len(locations) != 1 or locations[0].id != location_id:
+        raise RfidTagConflict("Location assignment changed")
+    if verified_empty:
+        location.identifier = None
+        await db.commit()
+        try:
+            await event_bus.publish({"event": "locations_changed"})
+        except Exception:
+            logger.warning("Location sticker released but change event failed")
+
+
 async def release_sticker(
     db: AsyncSession, *, spool_id: int, chip_uid: str, verified_empty: bool
 ) -> None:
