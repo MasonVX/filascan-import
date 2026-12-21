@@ -411,7 +411,7 @@ class FilaScanPluginTests(unittest.IsolatedAsyncioTestCase):
             {
                 "status": "ready",
                 "plugin": "filascan_import",
-                "version": "0.5.0",
+                "version": "0.6.0",
                 "device_id": 1,
                 "bambu_import": True,
                 "openprinttag_import": True,
@@ -421,6 +421,7 @@ class FilaScanPluginTests(unittest.IsolatedAsyncioTestCase):
                 "native_rfid_tag_binding": True,
                 "sticker_reuse": True,
                 "sticker_clear": True,
+                "location_sticker_clear": True,
                 "create_spool": True,
                 "web_write": True,
                 "auto_assign": False,
@@ -541,6 +542,43 @@ class FilaScanPluginTests(unittest.IsolatedAsyncioTestCase):
             spool = await db.get(Spool, spool_id)
             self.assertEqual(spool.rfid_uid, "04A1B2C3D4E5F6")
             self.assertEqual(spool.remaining_weight_g, 321)
+
+    async def test_release_location_sticker(self):
+        uid, other = "04AABBCCDDEEFF", "04010203040506"
+        sid = await self.create_imported_spool("A" * 32)
+        async def send(verified=False, **extra):
+            return await self.client.post("/api/v1/devices/filascan/rfid-tags/release-location",
+                headers=self.device_header(), json={"chip_uid": uid, "location_id": 1,
+                    "verified_empty": verified, **extra})
+        async with self.sessions() as db:
+            location = await db.get(Location, 1)
+            location.identifier = uid
+            spool = await db.get(Spool, sid)
+            spool.location_id = 1
+            spool.rfid_uid = other
+            await db.commit()
+        self.assertEqual((await send()).json()["status"], "ready")
+        self.assertEqual((await send(True, chip_uid=other)).status_code, 409)
+        self.assertEqual((await send("true")).status_code, 422)
+        self.assertEqual((await send(True, location_id=99)).status_code, 409)
+        async with self.sessions() as db:
+            location = await db.get(Location, 1)
+            self.assertEqual(location.identifier, uid)
+            location.identifier = "04000000000001"
+            await db.commit()
+        self.assertEqual((await send(True)).status_code, 409)
+        async with self.sessions() as db:
+            location = await db.get(Location, 1)
+            self.assertEqual(location.identifier, "04000000000001")
+            location.identifier = uid
+            await db.commit()
+        for _ in range(2):
+            self.assertEqual((await send(True)).json()["status"], "released")
+        self.assertEqual((await send()).status_code, 409)
+        async with self.sessions() as db:
+            self.assertIsNone((await db.get(Location, 1)).identifier)
+            spool = await db.get(Spool, sid)
+            self.assertEqual((spool.location_id, spool.rfid_uid), (1, other))
 
     async def test_clear_only_the_confirmed_slot_on_active_or_archived_spools(self):
         uid, other = "04AABBCCDDEEFF", "04010203040506"
@@ -2128,7 +2166,7 @@ class PluginPackageTests(unittest.TestCase):
         plugin_dir = Path(__file__).resolve().parents[1] / "filascan_import"
         manifest = json.loads((plugin_dir / "plugin.json").read_text())
         self.assertEqual(manifest["plugin_key"], "filascan_import")
-        self.assertEqual(manifest["version"], "0.5.0")
+        self.assertEqual(manifest["version"], "0.6.0")
         self.assertEqual(
             manifest["homepage"], "https://github.com/MasonVX/filascan-import"
         )
@@ -2195,7 +2233,7 @@ class PluginPackageTests(unittest.TestCase):
                 text=True,
             )
 
-            archive_path = output_dir / "filascan-import-0.5.0.zip"
+            archive_path = output_dir / "filascan-import-0.6.0.zip"
             checksum_path = archive_path.with_suffix(".zip.sha256")
             self.assertTrue(archive_path.is_file())
             self.assertTrue(checksum_path.is_file())

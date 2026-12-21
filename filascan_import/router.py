@@ -25,6 +25,7 @@ from .schemas import (
     MoveLocationResponse,
     OpenPrintTagSpoolImport,
     StickerReleaseRequest,
+    LocationReleaseRequest,
     RfidTagCheckRequest,
     RfidTagBindingResponse,
     RfidTagResolveRequest,
@@ -49,6 +50,7 @@ from .service import (
     move_spool_location,
     resolve_rfid_tag,
     release_sticker,
+    release_location_sticker,
 )
 
 
@@ -227,6 +229,23 @@ async def bind_written_rfid_tag(
         result.slot,
     )
     return result
+
+
+@router.post("/rfid-tags/release-location")
+async def release_verified_location(
+    payload: LocationReleaseRequest,
+    db: DBSession,
+    device: AuthorizedFilaScanDevice,
+):
+    try:
+        await release_location_sticker(db, **payload.model_dump())
+    except (InvalidStorageLocation, RfidTagConflict) as exc:
+        raise _rfid_http_error(RfidTagConflict(str(exc))) from exc
+    except Exception as exc:
+        await db.rollback()
+        raise _rfid_http_error(exc) from exc
+    return {"status": "released" if payload.verified_empty else "ready",
+            "location_id": payload.location_id, "chip_uid": payload.chip_uid}
 
 
 @router.post("/rfid-tags/release")

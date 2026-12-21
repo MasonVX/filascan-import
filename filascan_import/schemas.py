@@ -172,6 +172,7 @@ class StatusResponse(BaseModel):
     native_rfid_tag_binding: Literal[True] = True
     sticker_reuse: Literal[True] = True
     sticker_clear: Literal[True] = True
+    location_sticker_clear: Literal[True] = True
     create_spool: Literal[True] = True
     web_write: Literal[True] = True
     auto_assign: bool = False
@@ -256,6 +257,18 @@ class RfidTagResolveRequest(BaseModel):
 
     spool_id: int | None = Field(default=None, gt=0)
     chip_uid: str = Field(min_length=8, max_length=20)
+
+    @field_validator("chip_uid")
+    @classmethod
+    def canonical_chip_uid(cls, value: str) -> str:
+        return RfidTagCheckRequest.canonical_chip_uid(value)
+
+
+class LocationReleaseRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    location_id: int = Field(gt=0)
+    chip_uid: str = Field(min_length=14, max_length=14)
+    verified_empty: bool = Field(strict=True)
 
     @field_validator("chip_uid")
     @classmethod
