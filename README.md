@@ -158,8 +158,8 @@ returns the owning spool ID or `not_found`. FilaMan's native fields
 `rfid_uid` and `rfid_uid_2` back this feature; no weight or spool metadata is
 changed by tag operations. Archived spools cannot receive new bindings.
 
-Before creating a filament, the plugin searches existing FilaMan entries by
-manufacturer, material type and ordered RGB colors. A single color match is
+OpenPrintTag searches existing FilaMan entries by manufacturer, material type
+and ordered colors. A single color match is
 reused directly. If several entries have the same colors, FilaMan's existing
 fuzzy name matcher selects a unique sufficiently strong match; ambiguous
 results are rejected instead of creating an unsafe association.
@@ -226,7 +226,7 @@ same metadata contract as the Bambu Lab plugin:
 | `bambu_production_date` | Spool | Visible Bambu production timestamp. |
 
 The Tray UUID is stored canonically in the spool's native `external_id` rather
-than duplicated as an extra field. Color names and RGB colors use FilaMan's
+than duplicated as an extra field. Color names and hex colors use FilaMan's
 native color records. Material identity and temperature/drying metadata remain
 on the shared filament record for integration compatibility but are not
 registered as additional visible fields. The plugin binds own physical tags
@@ -240,8 +240,11 @@ still keeps the legacy custom metadata for compatibility with older backends.
 
 OpenPrintTag does not register additional system fields. Its instance UUID is
 stored in native `external_id`. Spool custom fields preserve source RGBA values
-for both formats, OpenPrintTag length and minimum nozzle diameter. Native
-color entries use RGB. Existing temperature fields and spool weights are preserved.
+for both formats, OpenPrintTag length and minimum nozzle diameter. New native
+colors use `#RRGGBB` for opaque filament and `#RRGGBBAA` otherwise. Matching
+prefers exact alpha and accepts legacy RGB if no exact match exists. Different
+explicit alpha values never match. Existing catalog colors, temperature fields
+and spool weights are preserved.
 
 Upgrading removes obsolete FilaScan-owned field definitions on the next scan
 while retaining existing record data. Legacy `bambu_color_code` and

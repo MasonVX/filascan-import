@@ -936,7 +936,9 @@ class FilaScanPluginTests(unittest.IsolatedAsyncioTestCase):
             filament.spool_outer_diameter_mm = 200
             filament.spool_material = "Plastic"
             await db.commit()
-        second = await self.import_request(spool_payload(external_id="BA"*16, spool_width_mm=2.01))
+        second = await self.import_request(spool_payload(
+            external_id="BA" * 16, spool_width_mm=2.01, primary_rgba="#C8C8C880",
+        ))
         self.assertEqual(second.status_code, 201, second.text)
         async with self.sessions() as db:
             spool = await db.get(Spool, second.json()["spool_id"])
@@ -995,7 +997,67 @@ class FilaScanPluginTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(spool.custom_fields["openprinttag_filament_length_m"], 335)
             self.assertEqual(spool.custom_fields["openprinttag_secondary_rgba"], "#00112280")
             self.assertEqual(spool.custom_fields["openprinttag_additional_rgba"], ["#1234AB80"])
-            self.assertEqual(len(result.json()["color_ids"]), 3)
+            colors = [await db.get(Color, id_) for id_ in result.json()["color_ids"]]
+            self.assertEqual([c.hex_code for c in colors], ["#3D3E3D", "#00112280", "#1234AB80"])
+
+    async def test_bambu_rgba_and_conflicting_tag_alpha(self):
+        payload = spool_payload(primary_rgba="#F74E0280", secondary_rgba="#CCFFFF00")
+        result = await self.import_request(payload)
+        self.assertEqual(result.status_code, 201, result.text)
+        self.assertEqual((await self.import_request(payload)).status_code, 200)
+        async with self.sessions() as db:
+            colors = [await db.get(Color, id_) for id_ in result.json()["color_ids"]]
+            self.assertEqual([c.hex_code for c in colors], ["#F74E0280", "#CCFFFF00"])
+        for uid in (TRAY_UUID, "BA" * 16):
+            conflict = await self.import_request(dict(payload, external_id=uid, primary_rgba="#F74E0240"))
+            self.assertEqual(conflict.status_code, 409, conflict.text)
+
+    async def test_legacy_named_rgb_product_keeps_color_and_spool_alpha(self):
+        first = await self.import_request(spool_payload(bambu_color_code=None))
+        payload = spool_payload(external_id="BA" * 16, bambu_color_code=None, primary_rgba="#C8C8C880")
+        second = await self.import_request(payload)
+        self.assertEqual(second.status_code, 201, second.text)
+        self.assertEqual(second.json()["filament_id"], first.json()["filament_id"])
+        self.assertEqual(second.json()["color_ids"], first.json()["color_ids"])
+        async with self.sessions() as db:
+            color = (await db.scalars(select(Color))).one()
+            self.assertEqual(color.hex_code, "#C8C8C8")
+            spool = await db.get(Spool, second.json()["spool_id"])
+            self.assertEqual(spool.custom_fields["bambu_primary_rgba"], "#C8C8C880")
+
+    async def test_openprinttag_prefers_exact_alpha_then_legacy_rgb(self):
+        async with self.sessions() as db:
+            maker = Manufacturer(name="Prusament")
+            db.add(maker)
+            await db.flush()
+            ids = []
+            for index, code in enumerate(["#3D3E3D", "#3D3E3D40", "#3D3E3D80"]):
+                color = Color(name="Black", hex_code=code)
+                filament = Filament(manufacturer_id=maker.id, material_type="PETG",
+                                    diameter_mm=1.75, designation=f"Black {index}")
+                db.add_all([color, filament])
+                await db.flush()
+                db.add(FilamentColor(filament_id=filament.id, color_id=color.id, position=1))
+                ids.append(filament.id)
+            await db.commit()
+        first = await self.import_request(openprinttag_payload(primary_rgba="#3D3E3D80"),
+                                          spool_type="openprinttag")
+        self.assertEqual(first.json()["filament_id"], ids[2])
+        payload = openprinttag_payload(external_id="04fd3069-2fca-4913-96d2-e5b3fe3621e7",
+                                        primary_rgba="#3D3E3D70")
+        second = await self.import_request(payload, spool_type="openprinttag")
+        self.assertEqual(second.json()["filament_id"], ids[0])
+        conflict = await self.import_request(dict(payload, primary_rgba="#3D3E3D80"), spool_type="openprinttag")
+        self.assertEqual(conflict.status_code, 409)
+
+    async def test_explicit_opaque_rgba_library_entry_is_reused(self):
+        async with self.sessions() as db:
+            color = Color(name="Silver", hex_code="#C8C8C8FF")
+            db.add(color)
+            await db.commit()
+            color_id = color.id
+        result = await self.import_request()
+        self.assertEqual(result.json()["color_ids"], [color_id])
 
     async def test_openprinttag_import_is_idempotent(self):
         first = await self.import_request(

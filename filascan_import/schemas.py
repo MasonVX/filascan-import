@@ -78,6 +78,9 @@ class BambuSpoolImport(ScanMeasurements):
         # Recover only that exact representation, never guess from a small value.
         return 1.75 if value == 5.29462817e-315 else value
 
+    def ordered_rgba(self) -> list[str]:
+        return [self.primary_rgba] + ([self.secondary_rgba] if self.secondary_rgba else [])
+
     @field_validator("manufacturer")
     @classmethod
     def normalize_manufacturer(cls, value: str) -> str:
