@@ -106,6 +106,30 @@ profile. Legacy Bambu block 10 widths are ignored. Only the exact old zero-padde
 A Bambu length implying density outside 0.1–5 g/cm³ is omitted.
 No migration runs on installation.
 
+### Review legacy Bambu imports
+
+Open **Data cleanup** on the plugin page. **Check imports** reads local records
+without changing them. The plugin recognizes Bambu tray IDs with FilaScan's
+length and production date fields. Only profiles with matching generation
+markers and exclusively imported spools are eligible. Manually selected
+spools are skipped. Catalog-linked profiles are protected. These checks are
+heuristics, so review each proposal and the affected spool IDs.
+
+- Correct only the known misdecoded diameter to 1.75 mm.
+- Clear the exact legacy width 11.489999771118164 mm separately on a spool
+  or filament. No replacement width is inferred.
+- If all linked scans agree, supplement matching RGB with recorded alpha
+  by linking an RGBA color. Shared RGB colors remain unchanged.
+- Other suspicious measurements, including temperature, length and tare,
+  are for manual review only. No weights or assignments are changed.
+
+Download the JSON preview with original values, select individual changes and
+confirm. This is a field-level record for manual recovery, not a database
+backup. POST rechecks the preview and rejects a stale selection as a whole.
+GET and POST `/api/v1/filascan-import/cleanup` require device administration
+and filament and spool update permissions. POST also requires color creation.
+No data is submitted to FilaMan-DB.
+
 ### Create a spool from the scanner
 
 An authorized scanner can send `POST /api/v1/devices/filascan/spools` with

@@ -1022,6 +1022,75 @@ class FilaScanPluginTests(unittest.IsolatedAsyncioTestCase):
                 await db.scalar(select(func.count()).select_from(Manufacturer)), 0
             )
 
+    async def cleanup_fixture(self):
+        sid = await self.create_imported_spool()
+        async with self.sessions() as db:
+            s = await db.get(Spool, sid)
+            f = await db.get(Filament, s.filament_id)
+            f.diameter_mm = 5.29462817e-315
+            f.spool_width_mm = s.spool_width_mm = 11.489999771118164
+            s.custom_fields = {"bambu_filament_length_m": 2, "bambu_production_date": None}
+            await db.commit()
+        return sid
+
+    async def test_cleanup_review_selective_apply_and_retry(self):
+        sid = await self.cleanup_fixture()
+        async with self.sessions() as db:
+            preview = await admin_module.preview_cleanup(db)
+            self.assertEqual(preview["checked"], 1)
+            rows = preview["rows"]
+            self.assertEqual(sum("token" in r for r in rows), 3, rows)
+            self.assertTrue(any(r["field"] == "bambu_filament_length_m" and "token" not in r for r in rows))
+            s = await db.get(Spool, sid)
+            fid = s.filament_id
+            self.assertEqual((await db.get(Filament, fid)).diameter_mm, 5.29462817e-315)
+            selection = admin_module.CleanupSelection(tokens=[r["token"] for r in rows
+                if r["field"] == "diameter_mm" or (r["field"] == "spool_width_mm" and r["spool_id"])])
+            self.assertEqual(await admin_module.apply_cleanup(selection, db), {"applied": 2})
+            with self.assertRaises(admin_module.HTTPException) as exc:
+                await admin_module.apply_cleanup(selection, db)
+            self.assertEqual(exc.exception.status_code, 409)
+        async with self.sessions() as db:
+            f = await db.get(Filament, fid)
+            self.assertEqual(f.diameter_mm, 1.75)
+            self.assertEqual(f.spool_width_mm, 11.489999771118164)
+            self.assertIsNone((await db.get(Spool, sid)).spool_width_mm)
+
+    async def test_cleanup_rejects_entire_stale_batch_and_protects_catalog(self):
+        sid = await self.cleanup_fixture()
+        async with self.sessions() as db:
+            rows = (await admin_module.preview_cleanup(db))["rows"]
+            tokens = [r["token"] for r in rows if "token" in r]
+            s = await db.get(Spool, sid)
+            s.spool_width_mm = 68
+            await db.commit()
+            with self.assertRaises(admin_module.HTTPException):
+                await admin_module.apply_cleanup(admin_module.CleanupSelection(tokens=tokens), db)
+            s = await db.get(Spool, sid)
+            f = await db.get(Filament, s.filament_id)
+            self.assertEqual(f.diameter_mm, 5.29462817e-315)
+            f.custom_fields = {**f.custom_fields, "filamentdb_id": 321}
+            await db.commit()
+            rows = (await admin_module.preview_cleanup(db))["rows"]
+            self.assertTrue(rows)
+            self.assertFalse(any("token" in r for r in rows))
+            s.custom_fields = {**s.custom_fields, "filascan_selected_id": f.id}
+            await db.commit()
+            self.assertEqual((await admin_module.preview_cleanup(db))["checked"], 0)
+
+    async def test_cleanup_alpha_keeps_original_color(self):
+        sid = await self.create_imported_spool()
+        async with self.sessions() as db:
+            s = await db.get(Spool, sid)
+            s.custom_fields = {**s.custom_fields, "bambu_primary_rgba": "#C8C8C880"}
+            await db.commit()
+            rows = (await admin_module.preview_cleanup(db))["rows"]
+            row = next(r for r in rows if r["field"] == "bambu_primary_rgba")
+            await admin_module.apply_cleanup(admin_module.CleanupSelection(tokens=[row["token"]]), db)
+            self.assertEqual((await db.get(Color, row["color_id"])).hex_code, "#C8C8C8")
+            self.assertEqual(await db.scalar(select(Color.hex_code).join(FilamentColor)), "#C8C8C880")
+            self.assertFalse((await admin_module.preview_cleanup(db))["rows"])
+
     async def test_legacy_bambu_dimensions_and_profile_weights(self):
         first = await self.import_request(spool_payload(
             diameter_mm=5.29462817e-315, spool_width_mm=11.489999771118164,

@@ -54,6 +54,9 @@ class ScanMeasurements(BaseModel):
         return value
 
 
+LEGACY_DIAMETER = 5.29462817e-315
+
+
 class BambuSpoolImport(ScanMeasurements):
     location_id: int = Field(gt=0)
     external_id: str = Field(min_length=TRAY_UUID_LENGTH, max_length=TRAY_UUID_LENGTH)
@@ -90,7 +93,7 @@ class BambuSpoolImport(ScanMeasurements):
     def legacy_bambu_diameter(cls, value):
         # Old firmware decoded 00 00 E0 3F 00 00 00 00 as a double.
         # Recover only that exact representation, never guess from a small value.
-        return 1.75 if value == 5.29462817e-315 else value
+        return 1.75 if value == LEGACY_DIAMETER else value
 
     def ordered_rgba(self) -> list[str]:
         return [self.primary_rgba] + ([self.secondary_rgba] if self.secondary_rgba else [])
