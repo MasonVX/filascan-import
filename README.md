@@ -92,9 +92,19 @@ Authorization: Device dev.<id>.<secret>
 Content-Type: application/json
 ```
 
-OpenPrintTag uses the same endpoint with `type=openprinttag`. It maps only data
-with a native FilaMan destination: spool identity, manufacturer, material,
-colors, weight, diameter, product URL and location.
+OpenPrintTag uses the same endpoint with `type=openprinttag`. The status flag
+`openprinttag_metadata` enables separate nominal and actual weights, tare, length,
+temperature ranges, drying values, minimum nozzle diameter and up to six ordered
+colors. Without a tag diameter, an existing matching product can be used.
+Creating an unknown product requires a diameter (HTTP 422, `missing_filament_diameter`).
+
+New imports treat full and remaining filament weights as net. Initial gross
+weight adds the tag tare, the filament profile tare or FilaMan's 250 g fallback,
+in that order. Spool width, outer diameter and material come from the filament
+profile. Legacy Bambu block 10 widths are ignored. Only the exact old zero-padded
+1.75 mm encoding is recovered. Other diameters outside 1–5 mm are rejected.
+A Bambu length implying density outside 0.1–5 g/cm³ is omitted.
+No migration runs on installation.
 
 ### Create a spool from the scanner
 
@@ -229,8 +239,9 @@ Rescans fill missing values without overwriting existing values. The plugin
 still keeps the legacy custom metadata for compatibility with older backends.
 
 OpenPrintTag does not register additional system fields. Its instance UUID is
-stored only in native `external_id`; all other imported values use native
-FilaMan fields.
+stored in native `external_id`. Spool custom fields preserve source RGBA values
+for both formats, OpenPrintTag length and minimum nozzle diameter. Native
+color entries use RGB. Existing temperature fields and spool weights are preserved.
 
 Upgrading removes obsolete FilaScan-owned field definitions on the next scan
 while retaining existing record data. Legacy `bambu_color_code` and

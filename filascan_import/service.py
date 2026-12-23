@@ -55,6 +55,10 @@ _FILAMENT_FAMILY_NAMES = {
 }
 
 
+class MissingDiameter(Exception):
+    """No matching local product supplies a required filament diameter."""
+
+
 class ImportConflict(Exception):
     """The Tray UUID already belongs to incompatible inventory data."""
 
@@ -215,6 +219,8 @@ def _filament_custom_fields(data: BambuSpoolImport) -> dict:
 
 def _spool_custom_fields(data: BambuSpoolImport) -> dict:
     return {
+        "bambu_primary_rgba": data.primary_rgba,
+        "bambu_secondary_rgba": data.secondary_rgba,
         "bambu_filament_length_m": data.filament_length_m,
         "bambu_production_date": data.production_date,
     }
@@ -416,17 +422,24 @@ def _migrate_legacy_generated_filament(
     return True
 
 
-def _native_temperatures(data: BambuSpoolImport) -> dict:
+def _native_temperatures(data: BambuSpoolImport | OpenPrintTagSpoolImport) -> dict:
     nozzle_min = data.nozzle_temperature_min_c
     nozzle_max = data.nozzle_temperature_max_c
-    bed = data.bed_temperature_c
+    if isinstance(data, BambuSpoolImport):
+        bed_min = bed_max = data.bed_temperature_c
+    else:
+        bed_min, bed_max = data.bed_min_c, data.bed_max_c
     fields = {
         "extruder_temp_range_c": (
             {"min": nozzle_min, "max": nozzle_max}
             if nozzle_min is not None or nozzle_max is not None
             else None
         ),
-        "bed_temp_range_c": {"min": bed, "max": bed} if bed is not None else None,
+        "bed_temp_range_c": (
+            {"min": bed_min, "max": bed_max}
+            if bed_min is not None or bed_max is not None
+            else None
+        ),
         "drying_temp_c": data.drying_temperature_c,
         "drying_time_hours": data.drying_time_h,
     }
@@ -439,7 +452,7 @@ def _native_temperatures(data: BambuSpoolImport) -> dict:
 
 
 async def _fill_native_temperatures(
-    db: AsyncSession, filament: Filament, data: BambuSpoolImport
+    db: AsyncSession, filament: Filament, data: BambuSpoolImport | OpenPrintTagSpoolImport
 ) -> bool:
     changed = False
     for field, value in _native_temperatures(data).items():
@@ -825,7 +838,6 @@ async def _resolve_filament(
         diameter_mm=data.diameter_mm,
         manufacturer_color_name=_color_label(data),
         raw_material_weight_g=data.weight_g,
-        spool_width_mm=data.spool_width_mm,
         shop_url=None,
         color_mode="multi" if len(colors) > 1 else "single",
         multi_color_style="striped" if len(colors) > 1 else None,
@@ -847,6 +859,30 @@ async def _resolve_filament(
     return filament, True
 
 
+def _new_spool_measurements(
+    filament: Filament, data: BambuSpoolImport | OpenPrintTagSpoolImport
+) -> dict:
+    """Tag weights are net. FilaMan stores initial gross and remaining net."""
+    full = remaining = data.weight_g
+    tare = None
+    if isinstance(data, OpenPrintTagSpoolImport):
+        full = full or data.nominal_weight_g
+        remaining = data.remaining_weight_g if data.remaining_weight_g is not None else full
+        tare = data.empty_spool_weight_g
+    if tare is None:
+        tare = filament.default_spool_weight_g
+    if tare is None:
+        tare = 250  # Same fallback as native FilaMan and manual creation.
+    return {
+        "initial_total_weight_g": full + tare if full is not None else None,
+        "remaining_weight_g": remaining,
+        "empty_spool_weight_g": tare,
+        "spool_width_mm": filament.spool_width_mm,
+        "spool_outer_diameter_mm": filament.spool_outer_diameter_mm,
+        "spool_material": filament.spool_material,
+    }
+
+
 def _create_spool_record(
     db: AsyncSession,
     filament: Filament,
@@ -860,9 +896,7 @@ def _create_spool_record(
         location_id=data.location_id,
         external_id=external_id,
         stocked_in_at=datetime.now(timezone.utc),
-        initial_total_weight_g=data.weight_g,
-        remaining_weight_g=data.weight_g,
-        spool_width_mm=data.spool_width_mm,
+        **_new_spool_measurements(filament, data),
         custom_fields=_spool_custom_fields(data),
     )
     db.add(spool)
@@ -1003,9 +1037,7 @@ def _assert_openprinttag_compatible(
         )
     if filament.material_type.casefold() != data.material_type.casefold():
         raise ImportConflict("Existing spool belongs to an incompatible material type")
-    expected = [_rgb(data.primary_rgba)]
-    if data.secondary_rgba:
-        expected.append(_rgb(data.secondary_rgba))
+    expected = [_rgb(rgba) for rgba in data.ordered_rgba()]
     existing = [
         item.color.hex_code.upper()
         for item in sorted(filament.filament_colors, key=lambda item: item.position)
@@ -1060,9 +1092,7 @@ async def _find_openprinttag_filament(
     manufacturer: Manufacturer,
     data: OpenPrintTagSpoolImport,
 ) -> Filament | None:
-    expected_rgbs = [_rgb(data.primary_rgba)]
-    if data.secondary_rgba:
-        expected_rgbs.append(_rgb(data.secondary_rgba))
+    expected_rgbs = [_rgb(rgba) for rgba in data.ordered_rgba()]
     result = await db.execute(
         select(Filament)
         .where(
@@ -1119,7 +1149,8 @@ async def _create_openprinttag_filament(
         material_type=data.material_type.upper(),
         diameter_mm=data.diameter_mm,
         manufacturer_color_name=data.color_name,
-        raw_material_weight_g=data.weight_g,
+        raw_material_weight_g=data.nominal_weight_g or data.weight_g,
+        **_native_temperatures(data),
         shop_url=data.product_url,
         color_mode="multi" if len(colors) > 1 else "single",
         multi_color_style="striped" if len(colors) > 1 else None,
@@ -1156,6 +1187,7 @@ async def _import_openprinttag_once(
     manufacturer, _ = await _resolve_manufacturer(db, data)
     filament = await _find_openprinttag_filament(db, manufacturer, data)
     if filament is not None:
+        await _fill_native_temperatures(db, filament, data)
         colors = [
             item.color
             for item in sorted(
@@ -1164,27 +1196,31 @@ async def _import_openprinttag_once(
             if item.color is not None
         ]
     else:
-        primary, _ = await _resolve_color(db, data.color_name, data.primary_rgba)
-        colors = [primary]
-        if data.secondary_rgba:
-            secondary, _ = await _resolve_color(
-                db, f"{data.color_name} (secondary)", data.secondary_rgba
-            )
-            colors.append(secondary)
+        if data.diameter_mm is None:
+            raise MissingDiameter("Select or create a matching filament with a known diameter before import")
+        colors = []
+        for position, rgba in enumerate(data.ordered_rgba(), start=1):
+            suffix = {1: "", 2: " (secondary)"}.get(position, f" ({position})")
+            color, _ = await _resolve_color(db, data.color_name + suffix, rgba)
+            colors.append(color)
         filament = await _create_openprinttag_filament(
             db, manufacturer, colors, data
         )
+    metadata = {
+        "openprinttag_primary_rgba": data.primary_rgba,
+        "openprinttag_secondary_rgba": data.secondary_rgba,
+        "openprinttag_additional_rgba": data.additional_rgba or None,
+        "openprinttag_filament_length_m": data.filament_length_m,
+        "openprinttag_minimum_nozzle_mm": data.minimum_nozzle_mm,
+    }
     spool = Spool(
         filament_id=filament.id,
         status_id=status.id,
         location_id=data.location_id,
         external_id=external_id,
         stocked_in_at=datetime.now(timezone.utc),
-        initial_total_weight_g=data.weight_g,
-        remaining_weight_g=data.remaining_weight_g
-        if data.remaining_weight_g is not None
-        else data.weight_g,
-        custom_fields=None,
+        **_new_spool_measurements(filament, data),
+        custom_fields={key: value for key, value in metadata.items() if value is not None},
     )
     db.add(spool)
     await db.flush()

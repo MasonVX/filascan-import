@@ -415,6 +415,7 @@ class FilaScanPluginTests(unittest.IsolatedAsyncioTestCase):
                 "device_id": 1,
                 "bambu_import": True,
                 "openprinttag_import": True,
+                "openprinttag_metadata": True,
                 "location_selection": True,
                 "location_management": True,
                 "spool_archiving": True,
@@ -914,6 +915,88 @@ class FilaScanPluginTests(unittest.IsolatedAsyncioTestCase):
                 await db.scalar(select(func.count()).select_from(Manufacturer)), 0
             )
 
+    async def test_legacy_bambu_dimensions_and_profile_weights(self):
+        first = await self.import_request(spool_payload(
+            diameter_mm=5.29462817e-315, spool_width_mm=11.489999771118164,
+            filament_length_m=2, primary_rgba="#C8C8C880",
+        ))
+        self.assertEqual(first.status_code, 201, first.text)
+        async with self.sessions() as db:
+            spool = await db.get(Spool, first.json()["spool_id"])
+            filament = await db.get(Filament, spool.filament_id)
+            self.assertEqual(filament.diameter_mm, 1.75)
+            self.assertIsNone(filament.spool_width_mm)
+            self.assertIsNone(spool.spool_width_mm)
+            self.assertIsNone(spool.custom_fields["bambu_filament_length_m"])
+            self.assertEqual(spool.custom_fields["bambu_primary_rgba"], "#C8C8C880")
+            self.assertEqual((spool.initial_total_weight_g, spool.empty_spool_weight_g,
+                              spool.remaining_weight_g), (1250, 250, 1000))
+            filament.default_spool_weight_g = 215
+            filament.spool_width_mm = 68
+            filament.spool_outer_diameter_mm = 200
+            filament.spool_material = "Plastic"
+            await db.commit()
+        second = await self.import_request(spool_payload(external_id="BA"*16, spool_width_mm=2.01))
+        self.assertEqual(second.status_code, 201, second.text)
+        async with self.sessions() as db:
+            spool = await db.get(Spool, second.json()["spool_id"])
+            self.assertEqual((spool.initial_total_weight_g, spool.empty_spool_weight_g,
+                              spool.remaining_weight_g), (1215, 215, 1000))
+            self.assertEqual((spool.spool_width_mm, spool.spool_outer_diameter_mm,
+                              spool.spool_material), (68, 200, "Plastic"))
+
+    async def test_bad_measurements_are_rejected(self):
+        for invalid in [dict(diameter_mm=1e-310), dict(weight_g=-1), dict(drying_time_h=169),
+                        dict(drying_temperature_c=201), dict(bed_temperature_c=201),
+                        dict(nozzle_temperature_min_c=280)]:
+            response = await self.import_request(spool_payload(**invalid))
+            self.assertEqual(response.status_code, 422, invalid)
+        for invalid in [dict(diameter_mm=0.01), dict(bed_min_c=90, bed_max_c=50),
+                        dict(remaining_weight_g=1001), dict(empty_spool_weight_g=-1)]:
+            response = await self.import_request(openprinttag_payload(**invalid), spool_type="openprinttag")
+            self.assertEqual(response.status_code, 422, invalid)
+
+    async def test_openprinttag_without_diameter_requires_known_product(self):
+        payload = openprinttag_payload(diameter_mm=None)
+        result = await self.import_request(payload, spool_type="openprinttag")
+        self.assertEqual(result.status_code, 422, result.text)
+        self.assertEqual(result.json()["detail"]["code"], "missing_filament_diameter")
+        async with self.sessions() as db:
+            for model in (Manufacturer, Color, Filament, Spool):
+                self.assertEqual(await db.scalar(select(func.count()).select_from(model)), 0)
+        first = await self.import_request(openprinttag_payload(), spool_type="openprinttag")
+        payload["external_id"] = "04fd3069-2fca-4913-96d2-e5b3fe3621e7"
+        result = await self.import_request(payload, spool_type="openprinttag")
+        self.assertEqual(result.status_code, 201, result.text)
+        self.assertEqual(result.json()["filament_id"], first.json()["filament_id"])
+
+    async def test_openprinttag_extended_measurements_and_rescan(self):
+        payload = openprinttag_payload(
+            nominal_weight_g=1000, weight_g=1012, remaining_weight_g=0, empty_spool_weight_g=100,
+            minimum_nozzle_mm=0.4, filament_length_m=335, drying_temperature_c=55, drying_time_h=4.5,
+            nozzle_temperature_min_c=205, nozzle_temperature_max_c=220, bed_min_c=40, bed_max_c=60,
+            secondary_rgba="#00112280", additional_rgba=["#1234ab80"],
+        )
+        result = await self.import_request(payload, spool_type="openprinttag")
+        self.assertEqual(result.status_code, 201, result.text)
+        payload["remaining_weight_g"] = 900
+        retry = await self.import_request(payload, spool_type="openprinttag")
+        self.assertEqual(retry.status_code, 200, retry.text)
+        async with self.sessions() as db:
+            spool = await db.get(Spool, result.json()["spool_id"])
+            filament = await db.get(Filament, spool.filament_id)
+            self.assertEqual(filament.raw_material_weight_g, 1000)
+            self.assertEqual((spool.initial_total_weight_g, spool.empty_spool_weight_g,
+                              spool.remaining_weight_g), (1112, 100, 0))
+            self.assertEqual(filament.bed_temp_range_c, {"min": 40, "max": 60})
+            self.assertEqual(filament.extruder_temp_range_c, {"min": 205, "max": 220})
+            self.assertEqual((filament.drying_temp_c, filament.drying_time_hours), (55, 4.5))
+            self.assertEqual(spool.custom_fields["openprinttag_minimum_nozzle_mm"], 0.4)
+            self.assertEqual(spool.custom_fields["openprinttag_filament_length_m"], 335)
+            self.assertEqual(spool.custom_fields["openprinttag_secondary_rgba"], "#00112280")
+            self.assertEqual(spool.custom_fields["openprinttag_additional_rgba"], ["#1234AB80"])
+            self.assertEqual(len(result.json()["color_ids"]), 3)
+
     async def test_openprinttag_import_is_idempotent(self):
         first = await self.import_request(
             openprinttag_payload(), spool_type="openprinttag"
@@ -940,7 +1023,7 @@ class FilaScanPluginTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(filament.material_type, "PETG")
         self.assertEqual(filament.manufacturer_color_name, "Prusa Galaxy Black")
         self.assertEqual(spool.remaining_weight_g, 875)
-        self.assertIsNone(spool.custom_fields)
+        self.assertEqual(spool.custom_fields, {"openprinttag_primary_rgba": "#3D3E3DFF"})
         self.assertIsNone(filament.custom_fields)
 
     async def test_openprinttag_reuses_single_filamentdb_color_match(self):
@@ -1608,6 +1691,8 @@ class FilaScanPluginTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(
             spool.custom_fields,
             {
+                "bambu_primary_rgba": "#C8C8C8FF",
+                "bambu_secondary_rgba": None,
                 "bambu_filament_length_m": 330.0,
                 "bambu_production_date": "2025_03_15_09_34",
             },

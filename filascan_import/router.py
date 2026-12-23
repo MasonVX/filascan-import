@@ -36,6 +36,7 @@ from .schemas import (
 from .service import (
     ArchiveUnavailable,
     ImportConflict,
+    MissingDiameter,
     ImportUnavailable,
     InvalidStorageLocation,
     RfidTagConflict,
@@ -436,6 +437,12 @@ async def import_spool(
             result = await import_bambu_spool(db, payload, device)
         else:
             result = await import_openprinttag_spool(db, payload, device)
+    except MissingDiameter as exc:
+        await db.rollback()
+        raise HTTPException(
+            status_code=422,
+            detail={"code": "missing_filament_diameter", "message": str(exc)},
+        ) from exc
     except ImportConflict as exc:
         logger.warning(
             "FilaScan import conflict device_id=%s source_id=%s",
