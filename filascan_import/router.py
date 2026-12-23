@@ -46,6 +46,7 @@ from .service import (
     bind_rfid_tag,
     check_rfid_tag_binding,
     create_manual_spool,
+    preview_import,
     import_bambu_spool,
     import_openprinttag_spool,
     move_spool_location,
@@ -406,6 +407,19 @@ async def archive_existing_spool(
     return result
 
 
+@router.post("/match-spool")
+async def match_spool(
+    payload: BambuSpoolImport | OpenPrintTagSpoolImport,
+    db: DBSession,
+    device: AuthorizedFilaScanDevice,
+):
+    try:
+        return await preview_import(db, payload)
+    except (InvalidStorageLocation, ImportConflict) as exc:
+        raise HTTPException(409, detail=str(exc)) from exc
+
+
+@router.post("/import-reviewed", response_model=ImportResponse)
 @router.post("/import-spool", response_model=ImportResponse)
 async def import_spool(
     payload: BambuSpoolImport | OpenPrintTagSpoolImport,

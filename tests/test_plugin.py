@@ -379,7 +379,15 @@ class FilaScanPluginTests(unittest.IsolatedAsyncioTestCase):
     def device_header(device_id=1, secret=DEVICE_SECRET):
         return {"Authorization": f"Device dev.{device_id}.{secret}"}
 
-    async def import_request(self, payload=None, spool_type="bambu", headers=None):
+    async def preview(self, payload):
+        return await self.client.post("/api/v1/devices/filascan/match-spool", headers=self.device_header(), json=payload)
+
+    async def import_request(self, payload=None, spool_type="bambu", headers=None, confirm=True):
+        payload = payload or spool_payload()
+        if confirm and not headers and "decision" not in payload:
+            review = await self.preview(payload)
+            if review.status_code == 200 and review.json()["status"] == "not_found":
+                payload = dict(payload, decision=dict(revision=review.json()["revision"], create=True))
         suffix = "" if spool_type is None else f"?type={spool_type}"
         return await self.client.post(
             f"/api/v1/devices/filascan/import-spool{suffix}",
@@ -415,6 +423,7 @@ class FilaScanPluginTests(unittest.IsolatedAsyncioTestCase):
                 "device_id": 1,
                 "bambu_import": True,
                 "openprinttag_import": True,
+                "import_review": True,
                 "openprinttag_metadata": True,
                 "location_selection": True,
                 "location_management": True,
@@ -494,6 +503,104 @@ class FilaScanPluginTests(unittest.IsolatedAsyncioTestCase):
         response = await self.import_request(spool_payload(external_id=tray_uuid))
         self.assertIn(response.status_code, (200, 201))
         return response.json()["spool_id"]
+
+    async def test_preview_is_read_only_and_legacy_import_fails_closed(self):
+        payload = spool_payload()
+        review = (await self.preview(payload)).json()
+        self.assertEqual(review["status"], "not_found")
+        self.assertEqual((await self.import_request(payload, confirm=False)).status_code, 409)
+        async with self.sessions() as db:
+            for model in (Spool, Manufacturer, Color, Filament, SystemExtraField):
+                self.assertEqual(await db.scalar(select(func.count()).select_from(model)), 0)
+        decision = dict(revision=review["revision"], create=True)
+        for status in (201, 200):
+            result = await self.client.post("/api/v1/devices/filascan/import-reviewed?type=bambu",
+                headers=self.device_header(), json=dict(payload, decision=decision))
+            self.assertEqual(result.status_code, status, result.text)
+        known = (await self.preview(payload)).json()
+        self.assertEqual(known["spool_id"], result.json()["spool_id"])
+        second = dict(payload, external_id="C" * 32)
+        self.assertEqual((await self.preview(second)).json()["status"], "matched")
+        created = await self.import_request(second, confirm=False)
+        self.assertEqual(created.status_code, 201)
+        self.assertEqual(created.json()["filament_id"], known["filament_id"])
+
+    async def test_yellows_stale_decision_and_manual_retry(self):
+        lemon = spool_payload(material_id="GFA01", variant_id="A01-Y2", color_name="Lemon Yellow",
+            detailed_filament_type="PLA Matte", bambu_color_code="11400", primary_rgba="#F7D959FF")
+        first = await self.import_request(lemon)
+        fid = first.json()["filament_id"]
+        sunflower = dict(lemon, external_id="D" * 32, material_id="GFA00", variant_id="A00-Y2",
+            color_name="Sunflower Yellow", detailed_filament_type="PLA Basic",
+            bambu_color_code="10402", primary_rgba="#FEC600FF")
+        review = (await self.preview(sunflower)).json()
+        self.assertEqual(review["status"], "selection_required")
+        self.assertIn("code", review["candidates"][0]["differences"])
+        self.assertIn("variant", review["candidates"][0]["differences"])
+        self.assertEqual((await self.import_request(sunflower, confirm=False)).status_code, 409)
+        decision = dict(filament_id=fid, revision=review["revision"])
+        async with self.sessions() as db:
+            row = await db.get(Filament, fid)
+            row.designation = "Lemon Yellow (11400)"
+            await db.commit()
+        self.assertEqual((await self.import_request(dict(sunflower, decision=decision))).status_code, 409)
+        decision["revision"] = (await self.preview(sunflower)).json()["revision"]
+        for status in (201, 200):
+            response = await self.import_request(dict(sunflower, decision=decision))
+            self.assertEqual(response.status_code, status, response.text)
+        async with self.sessions() as db:
+            self.assertEqual((await db.get(Filament, fid)).custom_fields["article_number"], "11400")
+            self.assertEqual(await db.scalar(select(func.count()).select_from(Spool)), 2)
+
+    async def test_palette_white_and_code_color_conflict(self):
+        white = spool_payload(color_name="Palette White", material_id="GFA00", variant_id="A00-W1",
+                              detailed_filament_type="PLA Basic", primary_rgba="#FFFFFFFF", bambu_color_code="10100")
+        fid = (await self.import_request(white)).json()["filament_id"]
+        async with self.sessions() as db:
+            row = await db.get(Filament, fid)
+            row.designation = "PLA Basic - Weiß"
+            row.manufacturer_color_name = "Weiß"
+            await db.commit()
+        second = dict(white, external_id="E" * 32)
+        self.assertEqual((await self.preview(second)).json()["filament_id"], fid)
+        for rgba in ["#EEEEEEFF", "#000000FF"]:
+            result = (await self.preview(dict(second, primary_rgba=rgba))).json()
+            self.assertEqual(result["status"], "selection_required")
+            self.assertIn("colors", result["candidates"][0]["differences"])
+
+    async def test_manual_search_outside_top_five_and_catalog_guard(self):
+        async with self.sessions() as db:
+            maker = Manufacturer(name="Bambu Lab")
+            db.add(maker)
+            await db.flush()
+            ids = []
+            for n in range(8):
+                item = Filament(manufacturer_id=maker.id, material_type="PETG" if n == 7 else "PLA",
+                    diameter_mm=1.75, designation=f"Silver {n}", manufacturer_color_name="Silver",
+                    custom_fields={"bambu_material_id":"GFA06", "bambu_variant_id":"A06-D1"})
+                db.add(item)
+                await db.flush()
+                ids.append(item.id)
+            await db.commit()
+        payload = spool_payload(bambu_color_code=None)
+        review = (await self.preview(payload)).json()
+        self.assertEqual(len(review["candidates"]), 5)
+        self.assertEqual(review["status"], "selection_required")
+        for fid, status in [(ids[7], 409), (99999, 409), (ids[6], 201)]:
+            response = await self.import_request(dict(payload, decision=dict(
+                revision=review["revision"], filament_id=fid)))
+            self.assertEqual(response.status_code, status, response.text)
+
+    async def test_openprinttag_normalized_name_and_order(self):
+        scan = openprinttag_payload(secondary_rgba="#00112280")
+        first = await self.import_request(scan, "openprinttag")
+        other = dict(scan, external_id="04fd3069-2fca-4913-96d2-e5b3fe3621e7",
+                     material_name="PETG  Prusa-Galaxy BLACK")
+        self.assertEqual((await self.preview(other)).json()["filament_id"], first.json()["filament_id"])
+        for changes in (dict(secondary_rgba=None), dict(primary_rgba="#00112280", secondary_rgba="#3D3E3DFF"),
+                        dict(secondary_rgba="#00112270"), dict(material_name="PETG Prusa Galaxy Black CF")):
+            preview = (await self.preview(dict(other, **changes))).json()
+            self.assertEqual(preview["status"], "selection_required")
 
     async def test_native_rfid_check_then_bind_is_strict_and_idempotent(self):
         spool_id = await self.create_imported_spool()
@@ -1034,7 +1141,7 @@ class FilaScanPluginTests(unittest.IsolatedAsyncioTestCase):
             for index, code in enumerate(["#3D3E3D", "#3D3E3D40", "#3D3E3D80"]):
                 color = Color(name="Black", hex_code=code)
                 filament = Filament(manufacturer_id=maker.id, material_type="PETG",
-                                    diameter_mm=1.75, designation=f"Black {index}")
+                                    diameter_mm=1.75, designation="Prusa Galaxy Black")
                 db.add_all([color, filament])
                 await db.flush()
                 db.add(FilamentColor(filament_id=filament.id, color_id=color.id, position=1))
@@ -1088,7 +1195,7 @@ class FilaScanPluginTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(spool.custom_fields, {"openprinttag_primary_rgba": "#3D3E3DFF"})
         self.assertIsNone(filament.custom_fields)
 
-    async def test_openprinttag_reuses_single_filamentdb_color_match(self):
+    async def test_openprinttag_requires_confirmation_for_color_alone(self):
         async with self.sessions() as db:
             manufacturer = Manufacturer(
                 name="Prusament", custom_fields={"filamentdb_id": 689}
@@ -1118,6 +1225,11 @@ class FilaScanPluginTests(unittest.IsolatedAsyncioTestCase):
             openprinttag_payload(), spool_type="openprinttag"
         )
 
+        self.assertEqual(response.status_code, 409)
+        preview = (await self.preview(openprinttag_payload())).json()
+        self.assertEqual(preview["status"], "selection_required")
+        response = await self.import_request(openprinttag_payload(
+            decision=dict(revision=preview["revision"], filament_id=filament_id)), "openprinttag")
         self.assertEqual(response.status_code, 201, response.text)
         self.assertEqual(response.json()["filament_id"], filament_id)
         async with self.sessions() as db:
@@ -1128,7 +1240,7 @@ class FilaScanPluginTests(unittest.IsolatedAsyncioTestCase):
                 await db.scalar(select(func.count()).select_from(Color)), 1
             )
 
-    async def test_openprinttag_uses_fuzzy_name_for_multiple_color_matches(self):
+    async def test_openprinttag_requires_selection_for_multiple_color_matches(self):
         async with self.sessions() as db:
             manufacturer = Manufacturer(name="Prusament")
             color = Color(name="Galaxy Black", hex_code="#3D3E3D")
@@ -1167,6 +1279,11 @@ class FilaScanPluginTests(unittest.IsolatedAsyncioTestCase):
             openprinttag_payload(), spool_type="openprinttag"
         )
 
+        self.assertEqual(response.status_code, 409)
+        preview = (await self.preview(openprinttag_payload())).json()
+        self.assertEqual(preview["status"], "selection_required")
+        response = await self.import_request(openprinttag_payload(
+            decision=dict(revision=preview["revision"], filament_id=galaxy_id)), "openprinttag")
         self.assertEqual(response.status_code, 201, response.text)
         self.assertEqual(response.json()["filament_id"], galaxy_id)
 
@@ -1673,6 +1790,7 @@ class FilaScanPluginTests(unittest.IsolatedAsyncioTestCase):
                     spool_payload(
                         external_id=f"{index:032x}",
                         color_name=f"Test color {index}",
+                        primary_rgba=f"#{index*60:02X}{index*60:02X}00FF", variant_id=f"A06-D{index}",
                         bambu_color_code=None,
                         nozzle_temperature_min_c=minimum,
                         nozzle_temperature_max_c=maximum,
@@ -1692,7 +1810,7 @@ class FilaScanPluginTests(unittest.IsolatedAsyncioTestCase):
     @unittest.skipUnless(
         hasattr(Filament, "extruder_temp_range_c"), "requires native temperatures"
     )
-    async def test_new_spool_fills_native_temperatures_on_matching_filament_without_catalog_code(self):
+    async def test_new_spool_preserves_native_temperatures_on_matching_filament_without_catalog_code(self):
         first = await self.import_request(
             spool_payload(bambu_color_code=None, bed_temperature_c=None)
         )
@@ -1706,7 +1824,7 @@ class FilaScanPluginTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(second.json()["filament_id"], first.json()["filament_id"])
         async with self.sessions() as db:
             filament = await db.get(Filament, second.json()["filament_id"])
-        self.assertEqual(filament.bed_temp_range_c, {"min": 55, "max": 55})
+        self.assertIsNone(filament.bed_temp_range_c)
 
     async def test_first_import_creates_inventory_and_repeat_is_idempotent(self):
         first = await self.import_request()
@@ -1907,10 +2025,10 @@ class FilaScanPluginTests(unittest.IsolatedAsyncioTestCase):
             enriched = await db.get(Filament, catalog_id)
         self.assertEqual(enriched.custom_fields["filamentdb_id"], 149)
         if hasattr(Filament, "extruder_temp_range_c"):
-            self.assertEqual(enriched.extruder_temp_range_c, {"min": 190, "max": 240})
+            self.assertIsNone(enriched.extruder_temp_range_c)
         self.assertEqual(enriched.custom_fields["article_number"], "11500")
         self.assertNotIn("bambu_color_code", enriched.custom_fields)
-        self.assertEqual(enriched.custom_fields["bambu_material_id"], "GFA01")
+        self.assertNotIn("bambu_material_id", enriched.custom_fields)
 
     async def test_legacy_image_in_shop_url_moves_to_shared_image_metadata(self):
         payload = spool_payload(product_image_url=None)
@@ -2052,7 +2170,7 @@ class FilaScanPluginTests(unittest.IsolatedAsyncioTestCase):
             filament = await db.get(Filament, first.json()["filament_id"])
         self.assertEqual(filament.designation, "My AMS White")
 
-    async def test_duplicate_filamentdb_rows_with_same_code_choose_canonical(self):
+    async def test_duplicate_filamentdb_rows_with_same_code_require_selection(self):
         async with self.sessions() as db:
             manufacturer = Manufacturer(name="Bambu Lab")
             color = Color(name="Silver (13109)", hex_code="#C8C8C8")
@@ -2091,8 +2209,10 @@ class FilaScanPluginTests(unittest.IsolatedAsyncioTestCase):
 
         response = await self.import_request()
 
-        self.assertEqual(response.status_code, 201)
-        self.assertEqual(response.json()["filament_id"], canonical_id)
+        self.assertEqual(response.status_code, 409)
+        preview = (await self.preview(spool_payload())).json()
+        self.assertEqual(preview["status"], "selection_required")
+        self.assertEqual({c["filament_id"] for c in preview["candidates"]}, {canonical_id, duplicate.id})
 
     async def test_same_code_in_different_material_type_is_not_reused(self):
         async with self.sessions() as db:
@@ -2127,7 +2247,7 @@ class FilaScanPluginTests(unittest.IsolatedAsyncioTestCase):
                 await db.scalar(select(func.count()).select_from(Filament)), 2
             )
 
-    async def test_repeat_scan_relinks_plugin_generated_filament_to_catalog(self):
+    async def test_repeat_scan_keeps_original_filament(self):
         first = await self.import_request()
         generated_id = first.json()["filament_id"]
         async with self.sessions() as db:
@@ -2157,11 +2277,11 @@ class FilaScanPluginTests(unittest.IsolatedAsyncioTestCase):
         second = await self.import_request()
 
         self.assertEqual(second.status_code, 200)
-        self.assertEqual(second.json()["status"], "updated")
-        self.assertEqual(second.json()["filament_id"], catalog_id)
+        self.assertEqual(second.json()["status"], "existing")
+        self.assertNotEqual(second.json()["filament_id"], catalog_id)
         async with self.sessions() as db:
             spool = await db.get(Spool, first.json()["spool_id"])
-        self.assertEqual(spool.filament_id, catalog_id)
+        self.assertEqual(spool.filament_id, first.json()["filament_id"])
 
     async def test_existing_spool_is_enriched_without_overwriting_weight(self):
         first = await self.import_request()
@@ -2186,8 +2306,7 @@ class FilaScanPluginTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(spool.custom_fields["user_note"], "keep")
         self.assertEqual(spool.custom_fields["article_number"], "13109")
         self.assertNotIn("bambu_material_id", spool.custom_fields)
-        self.assertEqual(filament.custom_fields["bambu_material_id"], "GFA06")
-        self.assertEqual(filament.custom_fields["article_number"], "13109")
+        self.assertIsNone(filament.custom_fields)
 
     async def test_incompatible_existing_identity_returns_409(self):
         await self.import_request()
@@ -2213,8 +2332,7 @@ class FilaScanPluginTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_broad_pla_type_does_not_collapse_variants_or_named_colors(self):
         first = await self.import_request()
-        second = await self.import_request(
-            spool_payload(
+        payload = spool_payload(
                 external_id="85F131573411401CA37A26A27631E21B",
                 material_id="GFA01",
                 variant_id="A01-K1",
@@ -2224,7 +2342,9 @@ class FilaScanPluginTests(unittest.IsolatedAsyncioTestCase):
                 primary_rgba="#C8C8C8FF",
                 bambu_color_code="11101",
             )
-        )
+        review = (await self.preview(payload)).json()
+        self.assertEqual(review["status"], "selection_required")
+        second = await self.import_request(dict(payload, decision=dict(revision=review["revision"], create=True)))
         self.assertEqual(first.status_code, 201)
         self.assertEqual(second.status_code, 201)
         self.assertNotEqual(first.json()["filament_id"], second.json()["filament_id"])

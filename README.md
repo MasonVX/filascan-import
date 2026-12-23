@@ -158,11 +158,28 @@ returns the owning spool ID or `not_found`. FilaMan's native fields
 `rfid_uid` and `rfid_uid_2` back this feature; no weight or spool metadata is
 changed by tag operations. Archived spools cannot receive new bindings.
 
-OpenPrintTag searches existing FilaMan entries by manufacturer, material type
-and ordered colors. A single color match is
-reused directly. If several entries have the same colors, FilaMan's existing
-fuzzy name matcher selects a unique sufficiently strong match; ambiguous
-results are rejected instead of creating an unsafe association.
+### Review a scanned filament
+
+The status flag `import_review` enables the following device routes under
+`/api/v1/devices/filascan`. Both accept the existing Bambu or OpenPrintTag scan payload.
+
+1. `POST /match-spool` is read-only. A known external ID or a single safe product
+   returns `matched`. Otherwise the result is `selection_required` with up to five
+   suggestions, or `not_found`. Each suggestion includes its ID, designation,
+   ordered colors, product codes, reason and differences.
+2. `POST /import-reviewed?type=bambu` (or `openprinttag`) checks the catalog again.
+   For an automatic match send the original payload. For a confirmed selection add
+   `"decision":{"revision":"<preview revision>","filament_id":42}`. For an explicitly
+   confirmed new product use `"decision":{"revision":"<preview revision>","create":true}`.
+   Manual selection is restricted to the scanned manufacturer and material.
+   Changed scans or catalog data require a fresh preview. Cancel sends no import.
+3. Repeating a completed import resolves the same external ID. The legacy
+   `/import-spool` route also returns HTTP 409 for unresolved scans without a decision.
+
+Bambu requires a matching product code or reliable material and variant IDs,
+compatible ordered colors and no conflicting identity data. OpenPrintTag requires
+a normalized product name and compatible ordered colors. Similarity only ranks
+suggestions. An explicit selection applies to one spool.
 
 ```http
 POST /api/v1/devices/filascan/spools/<spool_id>/location
@@ -204,8 +221,7 @@ without creating another event. The spool and its external Tray UID remain in
 the database. A later deliberate import of that Tray UID restores the same
 record to an active status without moving it or creating a duplicate spool.
 
-If the five-digit Bambu color code does not match a FilamentDB catalog entry,
-the plugin creates a predictable FilamentDB-style fallback such as
+After explicit confirmation of a new Bambu filament, the plugin creates a predictable FilamentDB-style fallback such as
 `Pure - Pure White (17100)`. A structurally verified fallback from an older
 plugin version is renamed to this form on the next scan, even if FilaScan's
 material label has changed in the meantime; user-created and catalog names are

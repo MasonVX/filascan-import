@@ -22,7 +22,21 @@ def _normalize_rgba(value: str) -> str:
     return normalized
 
 
+class ImportDecision(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    revision: str = Field(pattern=r"^[a-f0-9]{64}$")
+    filament_id: int | None = Field(default=None, gt=0, strict=True)
+    create: bool = Field(default=False, strict=True)
+
+    @model_validator(mode="after")
+    def one_action(self):
+        if self.create == (self.filament_id is not None):
+            raise ValueError("Choose one filament or explicitly confirm creation")
+        return self
+
+
 class ScanMeasurements(BaseModel):
+    decision: ImportDecision | None = None
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=True, allow_inf_nan=False)
 
     drying_temperature_c: float | None = Field(default=None, gt=0, le=200)
@@ -216,6 +230,7 @@ class StatusResponse(BaseModel):
     device_id: int
     bambu_import: Literal[True] = True
     openprinttag_import: Literal[True] = True
+    import_review: Literal[True] = True
     openprinttag_metadata: Literal[True] = True
     location_selection: Literal[True] = True
     location_management: Literal[True] = True
