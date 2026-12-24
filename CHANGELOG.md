@@ -2,6 +2,12 @@
 
 All notable changes to this project are documented in this file.
 
+## [0.7.0]
+
+- Review uncertain Bambu and OpenPrintTag matches before adding a spool. Choose a suggestion, search the catalog or confirm a new filament.
+- Preserve translucent colors and validate scanned measurements.
+- Review older Bambu measurement errors in Data cleanup. Corrections require explicit selection.
+
 ## [0.6.0]
 
 - Release a verified location sticker while keeping the location and its spools.
