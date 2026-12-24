@@ -92,9 +92,43 @@ Authorization: Device dev.<id>.<secret>
 Content-Type: application/json
 ```
 
-OpenPrintTag uses the same endpoint with `type=openprinttag`. It maps only data
-with a native FilaMan destination: spool identity, manufacturer, material,
-colors, weight, diameter, product URL and location.
+OpenPrintTag uses the same endpoint with `type=openprinttag`. The status flag
+`openprinttag_metadata` enables separate nominal and actual weights, tare, length,
+temperature ranges, drying values, minimum nozzle diameter and up to six ordered
+colors. Without a tag diameter, an existing matching product can be used.
+Creating an unknown product requires a diameter (HTTP 422, `missing_filament_diameter`).
+
+New imports treat full and remaining filament weights as net. Initial gross
+weight adds the tag tare, the filament profile tare or FilaMan's 250 g fallback,
+in that order. Spool width, outer diameter and material come from the filament
+profile. Legacy Bambu block 10 widths are ignored. Only the exact old zero-padded
+1.75 mm encoding is recovered. Other diameters outside 1–5 mm are rejected.
+A Bambu length implying density outside 0.1–5 g/cm³ is omitted.
+No migration runs on installation.
+
+### Review legacy Bambu imports
+
+Open **Data cleanup** on the plugin page. **Check imports** reads local records
+without changing them. The plugin recognizes Bambu tray IDs with FilaScan's
+length and production date fields. Only profiles with matching generation
+markers and exclusively imported spools are eligible. Manually selected
+spools are skipped. Catalog-linked profiles are protected. These checks are
+heuristics, so review each proposal and the affected spool IDs.
+
+- Correct only the known misdecoded diameter to 1.75 mm.
+- Clear the exact legacy width 11.489999771118164 mm separately on a spool
+  or filament. No replacement width is inferred.
+- If all linked scans agree, supplement matching RGB with recorded alpha
+  by linking an RGBA color. Shared RGB colors remain unchanged.
+- Other suspicious measurements, including temperature, length and tare,
+  are for manual review only. No weights or assignments are changed.
+
+Download the JSON preview with original values, select individual changes and
+confirm. This is a field-level record for manual recovery, not a database
+backup. POST rechecks the preview and rejects a stale selection as a whole.
+GET and POST `/api/v1/filascan-import/cleanup` require device administration
+and filament and spool update permissions. POST also requires color creation.
+No data is submitted to FilaMan-DB.
 
 ### Create a spool from the scanner
 
@@ -148,11 +182,28 @@ returns the owning spool ID or `not_found`. FilaMan's native fields
 `rfid_uid` and `rfid_uid_2` back this feature; no weight or spool metadata is
 changed by tag operations. Archived spools cannot receive new bindings.
 
-Before creating a filament, the plugin searches existing FilaMan entries by
-manufacturer, material type and ordered RGB colors. A single color match is
-reused directly. If several entries have the same colors, FilaMan's existing
-fuzzy name matcher selects a unique sufficiently strong match; ambiguous
-results are rejected instead of creating an unsafe association.
+### Review a scanned filament
+
+The status flag `import_review` enables the following device routes under
+`/api/v1/devices/filascan`. Both accept the existing Bambu or OpenPrintTag scan payload.
+
+1. `POST /match-spool` is read-only. A known external ID or a single safe product
+   returns `matched`. Otherwise the result is `selection_required` with up to five
+   suggestions, or `not_found`. Each suggestion includes its ID, designation,
+   ordered colors, product codes, reason and differences.
+2. `POST /import-reviewed?type=bambu` (or `openprinttag`) checks the catalog again.
+   For an automatic match send the original payload. For a confirmed selection add
+   `"decision":{"revision":"<preview revision>","filament_id":42}`. For an explicitly
+   confirmed new product use `"decision":{"revision":"<preview revision>","create":true}`.
+   Manual selection is restricted to the scanned manufacturer and material.
+   Changed scans or catalog data require a fresh preview. Cancel sends no import.
+3. Repeating a completed import resolves the same external ID. The legacy
+   `/import-spool` route also returns HTTP 409 for unresolved scans without a decision.
+
+Bambu requires a matching product code or reliable material and variant IDs,
+compatible ordered colors and no conflicting identity data. OpenPrintTag requires
+a normalized product name and compatible ordered colors. Similarity only ranks
+suggestions. An explicit selection applies to one spool.
 
 ```http
 POST /api/v1/devices/filascan/spools/<spool_id>/location
@@ -194,8 +245,7 @@ without creating another event. The spool and its external Tray UID remain in
 the database. A later deliberate import of that Tray UID restores the same
 record to an active status without moving it or creating a duplicate spool.
 
-If the five-digit Bambu color code does not match a FilamentDB catalog entry,
-the plugin creates a predictable FilamentDB-style fallback such as
+After explicit confirmation of a new Bambu filament, the plugin creates a predictable FilamentDB-style fallback such as
 `Pure - Pure White (17100)`. A structurally verified fallback from an older
 plugin version is renamed to this form on the next scan, even if FilaScan's
 material label has changed in the meantime; user-created and catalog names are
@@ -216,7 +266,7 @@ same metadata contract as the Bambu Lab plugin:
 | `bambu_production_date` | Spool | Visible Bambu production timestamp. |
 
 The Tray UUID is stored canonically in the spool's native `external_id` rather
-than duplicated as an extra field. Color names and RGB colors use FilaMan's
+than duplicated as an extra field. Color names and hex colors use FilaMan's
 native color records. Material identity and temperature/drying metadata remain
 on the shared filament record for integration compatibility but are not
 registered as additional visible fields. The plugin binds own physical tags
@@ -229,8 +279,12 @@ Rescans fill missing values without overwriting existing values. The plugin
 still keeps the legacy custom metadata for compatibility with older backends.
 
 OpenPrintTag does not register additional system fields. Its instance UUID is
-stored only in native `external_id`; all other imported values use native
-FilaMan fields.
+stored in native `external_id`. Spool custom fields preserve source RGBA values
+for both formats, OpenPrintTag length and minimum nozzle diameter. New native
+colors use `#RRGGBB` for opaque filament and `#RRGGBBAA` otherwise. Matching
+prefers exact alpha and accepts legacy RGB if no exact match exists. Different
+explicit alpha values never match. Existing catalog colors, temperature fields
+and spool weights are preserved.
 
 Upgrading removes obsolete FilaScan-owned field definitions on the next scan
 while retaining existing record data. Legacy `bambu_color_code` and

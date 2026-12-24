@@ -1,7 +1,10 @@
 """Transactional, idempotent FilaScan inventory import."""
 
+import hashlib
+import json
 import logging
 import re
+from collections.abc import Iterable
 from dataclasses import dataclass
 from datetime import datetime, timezone
 
@@ -25,7 +28,7 @@ from app.models import (
     SystemExtraField,
 )
 from app.services.spool_service import SpoolService
-from app.utils.search import FUZZY_MATCH_THRESHOLD, fuzzy_token_score
+
 
 from .schemas import (
     ArchiveSpoolResponse,
@@ -53,6 +56,10 @@ _FILAMENT_FAMILY_NAMES = {
     "silk+": "Silk Plus",
     "silk plus": "Silk Plus",
 }
+
+
+class MissingDiameter(Exception):
+    """No matching local product supplies a required filament diameter."""
 
 
 class ImportConflict(Exception):
@@ -156,8 +163,23 @@ def _filament_designation(data: BambuSpoolImport) -> str:
     return f"{family} - {color_label}" if family else color_label
 
 
-def _rgb(rgba: str) -> str:
-    return rgba[:7]
+def _native_hex(rgba: str) -> str:
+    return rgba[:7] if len(rgba) == 9 and rgba.endswith("FF") else rgba
+
+
+def _ordered_hex(filament: Filament) -> list[str]:
+    return [
+        item.color.hex_code.upper()
+        for item in sorted(filament.filament_colors, key=lambda item: item.position)
+        if item.color is not None
+    ]
+
+
+def _compatible_colors(stored: list[str], scanned: list[str]) -> bool:
+    # Old RGB records lack alpha. Never match different explicit alpha values.
+    return len(stored) == len(scanned) and all(
+        color in (rgba, rgba[:7]) for color, rgba in zip(stored, scanned)
+    )
 
 
 def _product_code(value: object) -> str | None:
@@ -173,26 +195,7 @@ def _filament_product_codes(filament: Filament) -> set[str]:
         (filament.custom_fields or {}).get("bambu_color_code"),
         (filament.custom_fields or {}).get("bambu_product_code"),
     )
-    return {code for value in values if (code := _product_code(value))}
-
-
-def _filamentdb_id(filament: Filament) -> int | None:
-    try:
-        return int((filament.custom_fields or {}).get("filamentdb_id"))
-    except (TypeError, ValueError):
-        return None
-
-
-def _canonical_catalog_candidate(candidates: list[Filament]) -> Filament:
-    """Prefer the canonical FilamentDB row among duplicate product records."""
-    return min(
-        candidates,
-        key=lambda item: (
-            _filamentdb_id(item) is None,
-            _filamentdb_id(item) or item.id,
-            item.id,
-        ),
-    )
+    return {code for value in values for code in _BAMBU_PRODUCT_CODE_RE.findall(str(value or ""))}
 
 
 def _filament_custom_fields(data: BambuSpoolImport) -> dict:
@@ -215,6 +218,8 @@ def _filament_custom_fields(data: BambuSpoolImport) -> dict:
 
 def _spool_custom_fields(data: BambuSpoolImport) -> dict:
     return {
+        "bambu_primary_rgba": data.primary_rgba,
+        "bambu_secondary_rgba": data.secondary_rgba,
         "bambu_filament_length_m": data.filament_length_m,
         "bambu_production_date": data.production_date,
     }
@@ -290,48 +295,130 @@ async def _load_spool(db: AsyncSession, external_id: str) -> Spool | None:
     return result.scalar_one_or_none()
 
 
-async def _find_catalog_filament(
-    db: AsyncSession,
-    manufacturer_id: int,
-    data: BambuSpoolImport,
-) -> Filament | None:
-    """Find a Bambu product by its five-digit catalog code.
+def _words(text):
+    return " ".join(re.findall(r"[^\W_]+", (text or "").casefold().replace("+", " plus ")))
 
-    The maintained Bambu RFID and shop mappings use each five-digit code for
-    one product. FilamentDB can still contain duplicate rows for that product,
-    so equivalent rows are collapsed deterministically.
-    """
-    incoming_code = _product_code(data.bambu_color_code)
-    if incoming_code is None:
+
+def _identity(data):
+    if isinstance(data, BambuSpoolImport):
+        return canonical_external_id(data.external_id)
+    return canonical_openprinttag_external_id(data.external_id)
+
+
+def _rank(f, data):
+    bambu = isinstance(data, BambuSpoolImport)
+    scan = data.ordered_rgba()
+    colors = _ordered_hex(f)
+    exact = list(map(_native_hex, colors)) == list(map(_native_hex, scan))
+    compatible = exact or _compatible_colors(colors, scan)
+    distance = 999999
+    if len(colors) == len(scan) and all(re.fullmatch(r"#[A-F0-9]{6}(?:[A-F0-9]{2})?", c) for c in colors):
+        # Weight green more than blue. Proximity is only a suggestion, never a match.
+        distance = max(sum(weight * (int(a[i:i+2], 16) - int(b[i:i+2], 16)) ** 2
+                           for i, weight in ((1, 2), (3, 4), (5, 1)))
+                       for a, b in zip(colors, scan))
+    fields = f.custom_fields or {}
+    codes = _filament_product_codes(f) if bambu else set()
+    code = _product_code(data.bambu_color_code) if bambu else None
+    same_code = code in codes
+    product = (data.detailed_filament_type or data.official_material_name) if bambu else data.material_name
+    name = _words(f.designation)
+    material = _words(f.material_type)
+    def stripped(value):
+        return _words(value).removeprefix(_words(data.manufacturer) + " ").removeprefix(material + " ")
+    same_name = stripped(f.designation) == stripped(_filament_designation(data) if bambu else product)
+    color_name = _words(f.manufacturer_color_name) == _words(data.color_name)
+    families = {"basic", "matte", "silk", "cf", "translucent", "hf", "metal", "tough", "gf"}
+    scanned_family = set(_words(product).split()) & families
+    family = set((name + " " + _words(f.material_subgroup)).split()) & families
+    differences = []
+    if family and family != scanned_family:
+        differences.append("family")
+    if data.diameter_mm and f.diameter_mm and abs(f.diameter_mm - data.diameter_mm) > .01:
+        differences.append("diameter")
+    ids = False
+    if bambu:
+        mid = str(fields.get("bambu_material_id") or "").upper()
+        vid = str(fields.get("bambu_variant_id") or "").upper()
+        ids = ((mid, vid) == (data.material_id, data.variant_id)
+               and bool(re.fullmatch(r"[A-Z0-9]+-[A-Z0-9]+", vid))
+               and bool(re.fullmatch(r"G[A-Z0-9]+", mid)))
+        if mid and mid != data.material_id or vid and vid != data.variant_id:
+            differences.append("variant")
+        if len(codes) > 1 or code and codes and not same_code:
+            differences.append("code")
+    if not compatible:
+        differences.append("alpha" if distance == 0 else "colors")
+    if not (same_code or ids or same_name or color_name or distance <= 11000):
         return None
+    if bambu:
+        safe = same_code or ids
+    else:
+        safe = same_name and stripped(product) not in ("", material)
+    safe = safe and not differences
+    reason = ("code" if same_code else "ids" if ids else "name" if same_name or color_name
+              else "color" if compatible else "near")
+    rank = (not safe, not same_code, not ids, not exact, not compatible, not same_name, distance, name, f.id)
+    return rank, safe, exact, dict(filament_id=f.id, name=f.designation, colors=colors,
+                                   reason=reason, differences=differences, codes=sorted(codes))
 
-    result = await db.execute(
-        select(Filament)
-        .where(
-            Filament.manufacturer_id == manufacturer_id,
-            func.lower(Filament.material_type) == data.filament_type.casefold(),
-        )
-        .options(
-            selectinload(Filament.manufacturer),
-            selectinload(Filament.filament_colors).selectinload(
-                FilamentColor.color
-            ),
-        )
-    )
-    candidates: list[Filament] = []
-    for candidate in result.scalars().unique().all():
-        if incoming_code not in _filament_product_codes(candidate):
-            continue
-        fields = candidate.custom_fields or {}
-        material_id = str(fields.get("bambu_material_id") or "").upper()
-        variant_id = str(fields.get("bambu_variant_id") or "").upper()
-        if material_id and material_id != data.material_id:
-            continue
-        if variant_id and variant_id != data.variant_id:
-            continue
-        candidates.append(candidate)
 
-    return _canonical_catalog_candidate(candidates) if candidates else None
+async def _catalog(db, data):
+    material = data.filament_type if isinstance(data, BambuSpoolImport) else data.material_type
+    rows = (await db.scalars(select(Filament).join(Filament.manufacturer).where(
+        func.lower(Manufacturer.name) == data.manufacturer.lower(),
+        func.lower(Filament.material_type) == material.lower()
+    ).options(selectinload(Filament.filament_colors).selectinload(FilamentColor.color))
+      .order_by(Filament.id).execution_options(populate_existing=True))).all()
+    ranked = sorted(r for f in rows if (r := _rank(f, data)))
+    # A repeated ID pair in this catalog needs an independent product code.
+    pairs = []
+    if isinstance(data, BambuSpoolImport):
+        pairs = [f for f in rows
+                 if str((f.custom_fields or {}).get("bambu_material_id")).upper() == data.material_id
+                 and str((f.custom_fields or {}).get("bambu_variant_id")).upper() == data.variant_id]
+    safe = [r for r in ranked if r[1] and (len(pairs) <= 1 or r[3]["reason"] != "ids")]
+    exact = [r for r in safe if r[2]]
+    best = exact or safe
+    match = best[0][3]["filament_id"] if len(best) == 1 else None
+    snapshot = [(f.id, f.manufacturer_id, f.material_type, f.designation, f.manufacturer_color_name, f.material_subgroup,
+                 f.diameter_mm, f.custom_fields, _ordered_hex(f), f.updated_at) for f in rows]
+    revision = hashlib.sha256(json.dumps([data.model_dump(exclude={"decision"}), snapshot],
+                                         sort_keys=True, default=str).encode()).hexdigest()
+    return dict(manufacturer_id=rows[0].manufacturer_id if rows else None,
+                material=rows[0].material_type if rows else material,
+                status="matched" if match else "selection_required" if ranked else "not_found",
+                revision=revision, filament_id=match, candidates=[r[3] for r in ranked[:5]]), {f.id: f for f in rows}
+
+
+async def preview_import(db, data):
+    existing = await _load_spool(db, _identity(data))
+    if existing:
+        if isinstance(data, BambuSpoolImport):
+            _assert_compatible(existing, data)
+        else:
+            _assert_openprinttag_compatible(existing, data)
+        return dict(status="matched", filament_id=existing.filament_id, spool_id=existing.id, candidates=[])
+    await _validate_storage_location(db, data.location_id)
+    return (await _catalog(db, data))[0]
+
+
+async def _chosen_filament(db, data):
+    preview, rows = await _catalog(db, data)
+    decision = data.decision
+    if decision:
+        if decision.revision != preview["revision"]:
+            raise ImportConflict("Catalog or scan changed. Review again")
+        if decision.create:
+            if preview["status"] == "matched":
+                raise ImportConflict("A matching filament exists")
+            return None
+        fid = decision.filament_id
+    else:
+        fid = preview["filament_id"]
+    if fid not in rows:
+        raise ImportConflict("Filament selection required")
+    return rows[fid]
 
 
 def _ordered_color_ids(filament: Filament) -> list[int]:
@@ -351,18 +438,12 @@ def _assert_compatible(spool: Spool, data: BambuSpoolImport) -> None:
     if filament.material_type.casefold() != data.filament_type.casefold():
         raise ImportConflict("Existing spool belongs to an incompatible material type")
 
-    existing_rgbs = [
-        item.color.hex_code.upper()
-        for item in sorted(filament.filament_colors, key=lambda item: item.position)
-        if item.color is not None
-    ]
-    expected_rgbs = [_rgb(data.primary_rgba)]
-    if data.secondary_rgba:
-        expected_rgbs.append(_rgb(data.secondary_rgba))
-    if existing_rgbs and existing_rgbs != expected_rgbs:
+    manual = (spool.custom_fields or {}).get("filascan_selected_id") == filament.id
+    existing = _ordered_hex(filament)
+    if not manual and existing and not _compatible_colors(existing, data.ordered_rgba()):
         raise ImportConflict("Existing spool has incompatible ordered colors")
 
-    fields = {**(spool.filament.custom_fields or {}), **(spool.custom_fields or {})}
+    fields = {**({} if manual else spool.filament.custom_fields or {}), **(spool.custom_fields or {})}
     comparisons = {
         "bambu_material_id": data.material_id,
         "bambu_variant_id": data.variant_id,
@@ -416,17 +497,24 @@ def _migrate_legacy_generated_filament(
     return True
 
 
-def _native_temperatures(data: BambuSpoolImport) -> dict:
+def _native_temperatures(data: BambuSpoolImport | OpenPrintTagSpoolImport) -> dict:
     nozzle_min = data.nozzle_temperature_min_c
     nozzle_max = data.nozzle_temperature_max_c
-    bed = data.bed_temperature_c
+    if isinstance(data, BambuSpoolImport):
+        bed_min = bed_max = data.bed_temperature_c
+    else:
+        bed_min, bed_max = data.bed_min_c, data.bed_max_c
     fields = {
         "extruder_temp_range_c": (
             {"min": nozzle_min, "max": nozzle_max}
             if nozzle_min is not None or nozzle_max is not None
             else None
         ),
-        "bed_temp_range_c": {"min": bed, "max": bed} if bed is not None else None,
+        "bed_temp_range_c": (
+            {"min": bed_min, "max": bed_max}
+            if bed_min is not None or bed_max is not None
+            else None
+        ),
         "drying_temp_c": data.drying_temperature_c,
         "drying_time_hours": data.drying_time_h,
     }
@@ -439,7 +527,7 @@ def _native_temperatures(data: BambuSpoolImport) -> dict:
 
 
 async def _fill_native_temperatures(
-    db: AsyncSession, filament: Filament, data: BambuSpoolImport
+    db: AsyncSession, filament: Filament, data: BambuSpoolImport | OpenPrintTagSpoolImport
 ) -> bool:
     changed = False
     for field, value in _native_temperatures(data).items():
@@ -496,22 +584,14 @@ async def _resolve_existing(
     device: Device,
 ) -> tuple[ImportResponse, bool]:
     _assert_compatible(spool, data)
+    await _ensure_extra_fields(db)
     changed = False
-
-    catalog_filament = await _find_catalog_filament(
-        db, spool.filament.manufacturer_id, data
-    )
-    if (
-        catalog_filament is not None
-        and catalog_filament.id != spool.filament_id
-        and _is_filascan_generated_filament(spool.filament, data)
-    ):
-        spool.filament_id = catalog_filament.id
-        spool.filament = catalog_filament
-        changed = True
-
-    if _migrate_legacy_generated_filament(spool.filament, data):
-        changed = True
+    # Keep legacy repairs limited to our own matching, generated records.
+    if (not (spool.custom_fields or {}).get("filascan_selected_id")
+            and _is_filascan_generated_filament(spool.filament, data)
+            and not (_filament_product_codes(spool.filament) - {_product_code(data.bambu_color_code)})):
+        changed = _migrate_legacy_generated_filament(spool.filament, data)
+        changed |= await _merge_filament_metadata(db, spool.filament, data)
 
     spool_fields, spool_changed = _merge_missing(
         spool.custom_fields, _spool_custom_fields(data)
@@ -519,9 +599,6 @@ async def _resolve_existing(
     if spool_changed:
         spool.custom_fields = spool_fields
         flag_modified(spool, "custom_fields")
-        changed = True
-
-    if await _merge_filament_metadata(db, spool.filament, data):
         changed = True
 
     archived_status = await _get_status_by_key(db, "archived")
@@ -774,58 +851,36 @@ async def _resolve_manufacturer(
 async def _resolve_color(
     db: AsyncSession, name: str, rgba: str
 ) -> tuple[Color, bool]:
-    rgb = _rgb(rgba)
+    native = _native_hex(rgba)
+    # Reuse an existing explicit opaque color before creating another RGB row.
     result = await db.execute(
-        select(Color).where(
+        select(Color)
+        .where(
             func.lower(Color.name) == name.casefold(),
-            func.lower(Color.hex_code) == rgb.casefold(),
+            func.upper(Color.hex_code).in_((native, rgba)),
         )
+        .order_by((func.upper(Color.hex_code) == native).desc(), Color.id)
     )
-    color = result.scalar_one_or_none()
+    color = result.scalars().first()
     if color is not None:
         return color, False
-    color = Color(name=name, hex_code=rgb)
+    color = Color(name=name, hex_code=native)
     db.add(color)
     await db.flush()
     return color, True
 
 
-async def _resolve_filament(
-    db: AsyncSession,
-    manufacturer: Manufacturer,
-    colors: list[Color],
-    data: BambuSpoolImport,
-) -> tuple[Filament, bool]:
-    designation = _filament_designation(data)
-    result = await db.execute(
-        select(Filament)
-        .where(
-            Filament.manufacturer_id == manufacturer.id,
-            func.lower(Filament.designation) == designation.casefold(),
-        )
-        .options(selectinload(Filament.filament_colors))
-    )
-    matches = list(result.scalars().unique().all())
-    if len(matches) > 1:
-        raise ImportConflict("Multiple filaments match the Bambu product identity")
-    if matches:
-        filament = matches[0]
-        existing_color_ids = _ordered_color_ids(filament)
-        expected_color_ids = [color.id for color in colors]
-        if existing_color_ids != expected_color_ids:
-            raise ImportConflict("Existing filament has incompatible ordered colors")
-        await _fill_native_temperatures(db, filament, data)
-        return filament, False
-
+async def _create_bambu_filament(
+    db: AsyncSession, manufacturer: Manufacturer, colors: list[Color], data: BambuSpoolImport
+) -> Filament:
     filament = Filament(
         manufacturer_id=manufacturer.id,
-        designation=designation,
+        designation=_filament_designation(data),
         material_type=data.filament_type.upper(),
         material_subgroup=_material_subgroup(data),
         diameter_mm=data.diameter_mm,
         manufacturer_color_name=_color_label(data),
         raw_material_weight_g=data.weight_g,
-        spool_width_mm=data.spool_width_mm,
         shop_url=None,
         color_mode="multi" if len(colors) > 1 else "single",
         multi_color_style="striped" if len(colors) > 1 else None,
@@ -844,7 +899,31 @@ async def _resolve_filament(
         )
     await db.flush()
     await db.refresh(filament, attribute_names=["filament_colors"])
-    return filament, True
+    return filament
+
+
+def _new_spool_measurements(
+    filament: Filament, data: BambuSpoolImport | OpenPrintTagSpoolImport
+) -> dict:
+    """Tag weights are net. FilaMan stores initial gross and remaining net."""
+    full = remaining = data.weight_g
+    tare = None
+    if isinstance(data, OpenPrintTagSpoolImport):
+        full = full or data.nominal_weight_g
+        remaining = data.remaining_weight_g if data.remaining_weight_g is not None else full
+        tare = data.empty_spool_weight_g
+    if tare is None:
+        tare = filament.default_spool_weight_g
+    if tare is None:
+        tare = 250  # Same fallback as native FilaMan and manual creation.
+    return {
+        "initial_total_weight_g": full + tare if full is not None else None,
+        "remaining_weight_g": remaining,
+        "empty_spool_weight_g": tare,
+        "spool_width_mm": filament.spool_width_mm,
+        "spool_outer_diameter_mm": filament.spool_outer_diameter_mm,
+        "spool_material": filament.spool_material,
+    }
 
 
 def _create_spool_record(
@@ -860,9 +939,7 @@ def _create_spool_record(
         location_id=data.location_id,
         external_id=external_id,
         stocked_in_at=datetime.now(timezone.utc),
-        initial_total_weight_g=data.weight_g,
-        remaining_weight_g=data.weight_g,
-        spool_width_mm=data.spool_width_mm,
+        **_new_spool_measurements(filament, data),
         custom_fields=_spool_custom_fields(data),
     )
     db.add(spool)
@@ -875,7 +952,6 @@ async def _import_once(
     external_id: str,
     device: Device,
 ) -> tuple[ImportResponse, bool]:
-    await _ensure_extra_fields(db)
     existing = await _load_spool(db, external_id)
     if existing is not None:
         response, changed = await _resolve_existing(db, existing, data, device)
@@ -887,11 +963,11 @@ async def _import_once(
         return response, changed
 
     await _validate_storage_location(db, data.location_id)
+    filament = await _chosen_filament(db, data)
+    await _ensure_extra_fields(db)
     status = await _resolve_status(db)
-    manufacturer, manufacturer_created = await _resolve_manufacturer(db, data)
-    filament = await _find_catalog_filament(db, manufacturer.id, data)
+    manufacturer_created = False
     if filament is not None:
-        await _merge_filament_metadata(db, filament, data)
         colors = [
             item.color
             for item in sorted(
@@ -902,6 +978,7 @@ async def _import_once(
         color_created = False
         filament_created = False
     else:
+        manufacturer, manufacturer_created = await _resolve_manufacturer(db, data)
         primary, primary_created = await _resolve_color(
             db, data.color_name, data.primary_rgba
         )
@@ -914,10 +991,11 @@ async def _import_once(
             colors.append(secondary)
             color_created = color_created or secondary_created
 
-        filament, filament_created = await _resolve_filament(
-            db, manufacturer, colors, data
-        )
+        filament = await _create_bambu_filament(db, manufacturer, colors, data)
+        filament_created = True
     spool = _create_spool_record(db, filament, status, external_id, data)
+    if data.decision and data.decision.filament_id:
+        spool.custom_fields["filascan_selected_id"] = filament.id
     await db.flush()
     await db.refresh(spool)
     logger.info(
@@ -932,7 +1010,7 @@ async def _import_once(
             status="created",
             spool_id=spool.id,
             filament_id=filament.id,
-            manufacturer_id=manufacturer.id,
+            manufacturer_id=filament.manufacturer_id,
             color_ids=[color.id for color in colors],
             external_id=external_id,
             tray_uuid=data.external_id,
@@ -1003,16 +1081,18 @@ def _assert_openprinttag_compatible(
         )
     if filament.material_type.casefold() != data.material_type.casefold():
         raise ImportConflict("Existing spool belongs to an incompatible material type")
-    expected = [_rgb(data.primary_rgba)]
-    if data.secondary_rgba:
-        expected.append(_rgb(data.secondary_rgba))
-    existing = [
-        item.color.hex_code.upper()
-        for item in sorted(filament.filament_colors, key=lambda item: item.position)
-        if item.color is not None
-    ]
-    if existing and existing != expected:
+    manual = (spool.custom_fields or {}).get("filascan_selected_id") == filament.id
+    existing = _ordered_hex(filament)
+    if not manual and existing and not _compatible_colors(existing, data.ordered_rgba()):
         raise ImportConflict("Existing spool has incompatible ordered colors")
+    fields = spool.custom_fields or {}
+    if fields.get("openprinttag_primary_rgba"):
+        original = [fields["openprinttag_primary_rgba"]]
+        if fields.get("openprinttag_secondary_rgba"):
+            original.append(fields["openprinttag_secondary_rgba"])
+        original.extend(fields.get("openprinttag_additional_rgba") or [])
+        if original != data.ordered_rgba():
+            raise ImportConflict("Existing spool has incompatible OpenPrintTag colors")
 
 
 async def _resolve_openprinttag_existing(
@@ -1023,10 +1103,6 @@ async def _resolve_openprinttag_existing(
 ) -> tuple[ImportResponse, bool]:
     _assert_openprinttag_compatible(spool, data)
     changed = False
-    if data.product_url and not spool.filament.shop_url:
-        spool.filament.shop_url = data.product_url
-        changed = True
-
     archived_status = await _get_status_by_key(db, "archived")
     if archived_status is not None and spool.status_id == archived_status.id:
         active_status = await _resolve_status(db)
@@ -1044,68 +1120,6 @@ async def _resolve_openprinttag_existing(
     ), changed
 
 
-def _openprinttag_candidate_score(
-    filament: Filament, data: OpenPrintTagSpoolImport
-) -> float:
-    return max(
-        fuzzy_token_score(filament.designation or "", data.material_name),
-        fuzzy_token_score(
-            filament.manufacturer_color_name or "", data.color_name
-        ),
-    )
-
-
-async def _find_openprinttag_filament(
-    db: AsyncSession,
-    manufacturer: Manufacturer,
-    data: OpenPrintTagSpoolImport,
-) -> Filament | None:
-    expected_rgbs = [_rgb(data.primary_rgba)]
-    if data.secondary_rgba:
-        expected_rgbs.append(_rgb(data.secondary_rgba))
-    result = await db.execute(
-        select(Filament)
-        .where(
-            Filament.manufacturer_id == manufacturer.id,
-            func.lower(Filament.material_type) == data.material_type.casefold(),
-        )
-        .options(
-            selectinload(Filament.filament_colors).selectinload(
-                FilamentColor.color
-            )
-        )
-    )
-    candidates = [
-        filament
-        for filament in result.scalars().unique().all()
-        if [
-            item.color.hex_code.upper()
-            for item in sorted(
-                filament.filament_colors, key=lambda item: item.position
-            )
-            if item.color is not None
-        ]
-        == expected_rgbs
-    ]
-    if not candidates:
-        return None
-    if len(candidates) == 1:
-        return candidates[0]
-
-    scored = sorted(
-        ((_openprinttag_candidate_score(item, data), item) for item in candidates),
-        key=lambda pair: (-pair[0], pair[1].id),
-    )
-    best_score, best = scored[0]
-    if best_score < FUZZY_MATCH_THRESHOLD or (
-        len(scored) > 1 and scored[1][0] == best_score
-    ):
-        raise ImportConflict(
-            "Multiple color-matched filaments have no unique name match"
-        )
-    return best
-
-
 async def _create_openprinttag_filament(
     db: AsyncSession,
     manufacturer: Manufacturer,
@@ -1119,7 +1133,8 @@ async def _create_openprinttag_filament(
         material_type=data.material_type.upper(),
         diameter_mm=data.diameter_mm,
         manufacturer_color_name=data.color_name,
-        raw_material_weight_g=data.weight_g,
+        raw_material_weight_g=data.nominal_weight_g or data.weight_g,
+        **_native_temperatures(data),
         shop_url=data.product_url,
         color_mode="multi" if len(colors) > 1 else "single",
         multi_color_style="striped" if len(colors) > 1 else None,
@@ -1146,46 +1161,44 @@ async def _import_openprinttag_once(
     external_id: str,
     device: Device,
 ) -> tuple[ImportResponse, bool]:
-    await _ensure_extra_fields(db)
     existing = await _load_spool(db, external_id)
     if existing is not None:
         return await _resolve_openprinttag_existing(db, existing, data, device)
 
     await _validate_storage_location(db, data.location_id)
+    filament = await _chosen_filament(db, data)
+    await _ensure_extra_fields(db)
     status = await _resolve_status(db)
-    manufacturer, _ = await _resolve_manufacturer(db, data)
-    filament = await _find_openprinttag_filament(db, manufacturer, data)
-    if filament is not None:
-        colors = [
-            item.color
-            for item in sorted(
-                filament.filament_colors, key=lambda item: item.position
-            )
-            if item.color is not None
-        ]
-    else:
-        primary, _ = await _resolve_color(db, data.color_name, data.primary_rgba)
-        colors = [primary]
-        if data.secondary_rgba:
-            secondary, _ = await _resolve_color(
-                db, f"{data.color_name} (secondary)", data.secondary_rgba
-            )
-            colors.append(secondary)
+    if filament is None:
+        manufacturer, _ = await _resolve_manufacturer(db, data)
+        if data.diameter_mm is None:
+            raise MissingDiameter("Select or create a matching filament with a known diameter before import")
+        colors = []
+        for position, rgba in enumerate(data.ordered_rgba(), start=1):
+            suffix = {1: "", 2: " (secondary)"}.get(position, f" ({position})")
+            color, _ = await _resolve_color(db, data.color_name + suffix, rgba)
+            colors.append(color)
         filament = await _create_openprinttag_filament(
             db, manufacturer, colors, data
         )
+    metadata = {
+        "openprinttag_primary_rgba": data.primary_rgba,
+        "openprinttag_secondary_rgba": data.secondary_rgba,
+        "openprinttag_additional_rgba": data.additional_rgba or None,
+        "openprinttag_filament_length_m": data.filament_length_m,
+        "openprinttag_minimum_nozzle_mm": data.minimum_nozzle_mm,
+    }
     spool = Spool(
         filament_id=filament.id,
         status_id=status.id,
         location_id=data.location_id,
         external_id=external_id,
         stocked_in_at=datetime.now(timezone.utc),
-        initial_total_weight_g=data.weight_g,
-        remaining_weight_g=data.remaining_weight_g
-        if data.remaining_weight_g is not None
-        else data.weight_g,
-        custom_fields=None,
+        **_new_spool_measurements(filament, data),
+        custom_fields={key: value for key, value in metadata.items() if value is not None},
     )
+    if data.decision and data.decision.filament_id:
+        spool.custom_fields["filascan_selected_id"] = filament.id
     db.add(spool)
     await db.flush()
     await db.refresh(spool)
