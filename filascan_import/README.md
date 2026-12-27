@@ -27,11 +27,11 @@ transaction; re-importing an existing Tray UUID never moves its spool.
 
 Existing spools can be moved explicitly through the location endpoint. The
 plugin validates the destination again, records the move against the authorized
-FilaScan device, and emits `spools_changed`. Choosing the current location is
+scanner, and emits `spools_changed`. Choosing the current location is
 an idempotent success and creates no duplicate movement event.
 
 The archive endpoint performs a soft archive through FilaMan's normal status
-event path. The event is attributed to the authorized FilaScan device. Repeated
+event path. The event is attributed to the authorized scanner. Repeated
 archive calls create no duplicate event, and re-importing the same Tray UUID
 restores the archived record without changing its location or creating another
 spool.

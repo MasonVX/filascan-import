@@ -2,7 +2,7 @@
   "icon": "icon.svg",
   "plugin_key": "filascan_import",
   "name": "Spool Scanner",
-  "version": "1.0.1",
+  "version": "2.0.0",
   "description": "Imports Bambu and OpenPrintTag spools from authorized NFC scanners into FilaMan.",
   "author": "MasonVX",
   "license": "MIT",

@@ -411,11 +411,15 @@ class FilaScanPluginTests(unittest.IsolatedAsyncioTestCase):
         )
 
     async def test_retired_device_routes_are_not_aliased(self):
-        for method, suffix in (("GET", "status"), ("POST", "spools")):
-            response = await self.client.request(
-                method, f"/api/v1/devices/filascan/{suffix}", headers=self.device_header()
-            )
-            self.assertEqual(response.status_code, 404)
+        for route in router.routes:
+            path = route.path.replace("/devices/spool-scanner/", "/devices/filascan/", 1)
+            path = path.replace("{spool_id}", "1")
+            for method in route.methods:
+                with self.subTest(method=method, path=path):
+                    response = await self.client.request(
+                        method, "/api/v1" + path, headers=self.device_header()
+                    )
+                    self.assertEqual(response.status_code, 404)
 
     async def test_authorized_device_status(self):
         response = await self.client.get(
@@ -427,7 +431,7 @@ class FilaScanPluginTests(unittest.IsolatedAsyncioTestCase):
             {
                 "status": "ready",
                 "plugin": "filascan_import",
-                "version": "1.0.1",
+                "version": "2.0.0",
                 "device_id": 1,
                 "bambu_import": True,
                 "openprinttag_import": True,
@@ -2656,7 +2660,7 @@ class PluginPackageTests(unittest.TestCase):
         manifest = json.loads((plugin_dir / "plugin.json").read_text())
         self.assertEqual(manifest["plugin_key"], "filascan_import")
         self.assertEqual(manifest["name"], "Spool Scanner")
-        self.assertEqual(manifest["version"], "1.0.1")
+        self.assertEqual(manifest["version"], "2.0.0")
         self.assertEqual(
             manifest["homepage"], "https://github.com/MasonVX/filascan-import"
         )
@@ -2728,7 +2732,7 @@ class PluginPackageTests(unittest.TestCase):
                 text=True,
             )
 
-            archive_path = output_dir / "filascan-import-1.0.1.zip"
+            archive_path = output_dir / "filascan-import-2.0.0.zip"
             checksum_path = archive_path.with_suffix(".zip.sha256")
             self.assertTrue(archive_path.is_file())
             self.assertTrue(checksum_path.is_file())

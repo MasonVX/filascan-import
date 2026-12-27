@@ -2,6 +2,14 @@
 
 All notable changes to this project are documented in this file.
 
+## [2.0.0] (unreleased)
+
+- Breaking: move all 15 scanner device routes to
+  `/api/v1/devices/spool-scanner/` without aliases. Update the scanner
+  firmware and the plugin together.
+- Keep the plugin key, admin routes, device authentication, request and
+  response schemas, and stored settings unchanged.
+
 ## [1.0.1]
 
 - Rename the plugin to **Spool Scanner** in FilaMan and in the documentation.
