@@ -19,6 +19,16 @@ const fonts = [400,500,600,700].map(w =>
     page.on('pageerror', e => errors.push(e.message));
     let standalone = false;
     let saved;
+    let profileLanguage = 'en';
+    const cleanupRequests = [];
+    let cleanupRows = [
+      {filament_id:612,name:'Cyan',field:'diameter_mm',before:5.29462817e-315,after:1.75,
+        spool_id:null,spool_ids:[29,30],token:'selected-diameter',known_signature:true},
+      {filament_id:612,name:'Cyan',field:'spool_width_mm',before:11.489999771118164,after:null,
+        spool_id:29,spool_ids:[29],token:'unselected-width',known_signature:true},
+      {filament_id:618,name:'Dark Red',field:'spool_width_mm',before:11.489999771118164,after:null,
+        spool_id:55,spool_ids:[55],protected:true,known_signature:true}
+    ];
     let releaseLateStyles;
     const lateStylesReady = new Promise(resolve => { releaseLateStyles = resolve; });
     await page.route('**/*', route => {
@@ -27,7 +37,7 @@ const fonts = [400,500,600,700].map(w =>
         '<html data-theme="dark"><style>'+tokens.join('\n')+
         'body{margin:0}iframe{display:block;width:100%;height:100vh;border:0}</style>'+
         '<script>localStorage.setItem("theme","light")</script>'+
-        '<iframe id="plugin-frame" sandbox="allow-same-origin allow-scripts allow-forms" src="http://test.local/plugin-page/filascan-import"></iframe>'});
+        '<iframe id="plugin-frame" sandbox="allow-same-origin allow-scripts allow-forms allow-popups allow-downloads allow-popups-to-escape-sandbox" src="http://test.local/plugin-page/filascan-import"></iframe>'});
       if (p === '/plugin-page/filascan-import') return route.fulfill({path:'filascan_import/page.html',contentType:'text/html'});
       if (p === '/plugin-fonts.css') return standalone ? route.fulfill({status:404}) :
         route.fulfill({body:fonts,contentType:'text/css'});
@@ -36,7 +46,16 @@ const fonts = [400,500,600,700].map(w =>
       }));
       if (p.endsWith('.woff2')) return route.fulfill({contentType:'font/woff2',path:path.join(
         frontend,'node_modules/@fontsource/space-grotesk/files/space-grotesk-latin-'+p.slice(1,4)+'-normal.woff2')});
-      if (p === '/api/v1/me') return route.fulfill({json:{language:'en'}});
+      if (p === '/api/v1/me') return route.fulfill({json:{language:profileLanguage}});
+      if (p === '/api/v1/filascan-import/cleanup') {
+        const method = route.request().method();
+        cleanupRequests.push(method);
+        if (method === 'GET') return route.fulfill({json:{checked:2,imports_checked:0,rows:cleanupRows}});
+        const {tokens} = route.request().postDataJSON();
+        assert.deepEqual(tokens,['selected-diameter']);
+        cleanupRows = cleanupRows.filter(row=>!tokens.includes(row.token));
+        return route.fulfill({json:{applied:tokens.length}});
+      }
       if (p === '/api/v1/filascan-import/config') {
         if (route.request().method() === 'PUT') {
           saved = route.request().postDataJSON();
@@ -61,7 +80,7 @@ const fonts = [400,500,600,700].map(w =>
         const style = getComputedStyle(document.documentElement);
         const probe = document.createElement('span');
         document.body.append(probe);
-        const colors = ['--bg','--bg-elevated','--text','--accent','--bg-soft'].map(key=>{
+        const colors = ['--bg','--bg-elevated','--text','--accent'].map(key=>{
           probe.style.color = style.getPropertyValue(key).trim();
           return getComputedStyle(probe).color;
         });
@@ -71,7 +90,7 @@ const fonts = [400,500,600,700].map(w =>
       await frame.waitForFunction(t=>document.documentElement.dataset.theme===t,theme);
       const actual = await frame.evaluate(() => {
         const color = (selector,prop='backgroundColor')=>getComputedStyle(document.querySelector(selector))[prop];
-        return [color('body'),color('.card'),color('body','color'),color('#save'),color('.language-switch')];
+        return [color('body'),color('.card'),color('body','color'),color('#save')];
       });
       assert.deepEqual(actual,expected,theme);
       assert(await frame.locator('[data-device-id="1"]').isChecked());
@@ -94,11 +113,47 @@ const fonts = [400,500,600,700].map(w =>
     await frame.locator('#save').click();
     await frame.getByText('Selection saved.').waitFor();
     assert.deepEqual(saved,{allowed_device_ids:[1]});
-    await frame.locator('[data-lang="de"]').click();
-    await frame.getByText('Autorisierte Geräte').waitFor();
-    await frame.getByRole('heading', {name:'Datenbereinigung'}).waitFor();
+    await frame.getByRole('heading', {name:'Data cleanup'}).waitFor();
+    assert.equal(await frame.locator('[data-lang]').count(),0);
+    profileLanguage = 'de-DE';
+    await page.reload();
+    const german = page.frameLocator('#plugin-frame');
+    await german.getByText('Autorisierte Geräte').waitFor();
+    await german.getByRole('heading', {name:'Datenbereinigung'}).waitFor();
+    await german.getByRole('button', {name:'Importe prüfen'}).click();
+    await german.getByText('Davon Profile mit Importmerkmalen 0', {exact:false}).waitFor();
+    await german.getByText('Cyan (#612) · Verknüpfte Spulen #29, #30', {exact:false}).waitFor();
+    await german.getByText('→ 1,75', {exact:false}).waitFor();
+    await german.getByText('Dark Red (#618) · Spule #55', {exact:false}).waitFor();
+    await german.getByText('Mit FilaMan-DB verknüpft', {exact:false}).waitFor();
+    assert.equal(await german.locator('#findings input').count(),2);
+    assert.equal(await german.locator('#findings input:checked').count(),0);
+    const apply = german.getByRole('button', {name:'Auswahl übernehmen'});
+    await german.locator('input[value="selected-diameter"]').check();
+    assert(await apply.isDisabled());
+    const downloadReady = page.waitForEvent('download');
+    await german.getByRole('button', {name:'Vorschau mit Originalwerten sichern'}).click();
+    await downloadReady;
+    await apply.click();
+    const dialog = german.getByRole('dialog', {name:'Korrekturen übernehmen?'});
+    await dialog.getByText('Ausgewählte Änderungen: 1').waitFor();
+    await dialog.getByRole('button', {name:'Abbrechen'}).click();
+    await dialog.waitFor({state:'hidden'});
+    assert.deepEqual(cleanupRequests,['GET']);
+    await apply.click();
+    await dialog.getByRole('button', {name:'Änderungen bestätigen'}).click();
+    await german.getByText('Übernommen 1').waitFor();
+    await german.getByText('Hinweise und Vorschläge 2', {exact:false}).waitFor();
+    assert.deepEqual(cleanupRequests,['GET','POST','GET']);
     await page.setViewportSize({width:360,height:720});
-    assert(await frame.evaluate(()=>document.documentElement.scrollWidth <= innerWidth));
+    assert(await german.locator('html').evaluate(el=>el.scrollWidth <= innerWidth));
+    profileLanguage = 'en';
+    cleanupRows = [];
+    await page.reload();
+    await german.getByRole('button', {name:'Check imports'}).click();
+    await german.getByText('None of the checked issues were found.', {exact:false}).waitFor();
+    assert(await german.getByRole('button', {name:'Apply selection'}).isDisabled());
+    assert.deepEqual(cleanupRequests,['GET','POST','GET','GET']);
     standalone = true;
     await page.goto('http://test.local/plugin-page/filascan-import');
     await page.locator('[data-device-id="1"]').waitFor();
@@ -113,6 +168,6 @@ const fonts = [400,500,600,700].map(w =>
       document.documentElement.dataset.theme,getComputedStyle(document.body).backgroundColor
     ]), ['light','rgb(248, 246, 241)']);
     assert.deepEqual(errors,[]);
-    console.log('Theme sync, late styles, fonts, fallback and device controls passed');
+    console.log('Theme sync, fonts, profile language and opt-in cleanup passed');
   } finally { await browser.close(); }
 })().catch(err=>{console.error(err); process.exitCode=1;});

@@ -2,6 +2,20 @@
 
 All notable changes to this project are documented in this file.
 
+## [0.7.3]
+
+- Allow individually confirmed fixes to exact legacy dimensions on unlinked,
+  unprotected profiles and their spools, even without import markers.
+- Use the signed-in FilaMan user's language without a separate switch.
+  Show the cleanup confirmation in the embedded page.
+
+## [0.7.2] (local test build)
+
+- Flag known legacy diameter and width values without requiring FilaScan
+  import markers and show unusually narrow Bambu spools for manual review.
+- List all linked spools on profile findings. Inventory-only findings cannot
+  be applied as corrections.
+
 ## [0.7.1]
 
 - Match FilaMan's Brand, Light and Dark themes and shared plugin fonts in the

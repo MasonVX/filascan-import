@@ -13,7 +13,7 @@ from unittest.mock import AsyncMock, patch
 
 import httpx
 from fastapi import FastAPI
-from sqlalchemy import event, func, select
+from sqlalchemy import event, func, select, update
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 from app.api import deps as deps_module
@@ -38,8 +38,9 @@ from app.models import (
 )
 from app.services.plugin_service import PluginInstallService
 
-from filascan_import import service as service_module
 from filascan_import import admin as admin_module
+from filascan_import import cleanup as cleanup_module
+from filascan_import import service as service_module
 from filascan_import import state as state_module
 from filascan_import.router import router
 
@@ -419,7 +420,7 @@ class FilaScanPluginTests(unittest.IsolatedAsyncioTestCase):
             {
                 "status": "ready",
                 "plugin": "filascan_import",
-                "version": "0.7.1",
+                "version": "0.7.3",
                 "device_id": 1,
                 "bambu_import": True,
                 "openprinttag_import": True,
@@ -1076,7 +1077,152 @@ class FilaScanPluginTests(unittest.IsolatedAsyncioTestCase):
             self.assertFalse(any("token" in r for r in rows))
             s.custom_fields = {**s.custom_fields, "filascan_selected_id": f.id}
             await db.commit()
-            self.assertEqual((await admin_module.preview_cleanup(db))["checked"], 0)
+            preview = await admin_module.preview_cleanup(db)
+            self.assertEqual(preview["imports_checked"], 0)
+            self.assertTrue(preview["rows"])
+            self.assertTrue(all(r["protected"] and "token" not in r for r in preview["rows"]))
+
+    async def test_cleanup_finds_unmarked_and_archived_dimensions_without_writing(self):
+        sid = await self.cleanup_fixture()
+        async with self.sessions() as db:
+            s = await db.get(Spool, sid)
+            f = await db.get(Filament, s.filament_id)
+            s.custom_fields = {"bambu_rfid_tag_1": "an-old-tag"}
+            s.archived_at = datetime.now(timezone.utc)
+            f.custom_fields = {"filamentdb_id": 321}
+            other = Spool(filament_id=f.id, status_id=s.status_id, spool_width_mm=6.659999847412109)
+            normal = Spool(filament_id=f.id, status_id=s.status_id, spool_width_mm=67)
+            db.add_all([other, normal])
+            await db.commit()
+            fid, oid, nid = f.id, other.id, normal.id
+
+            preview = await admin_module.preview_cleanup(db)
+            self.assertEqual(preview["checked"], 1)
+            self.assertEqual(preview["imports_checked"], 0)
+            self.assertEqual([(r["field"], r["spool_id"]) for r in preview["rows"]], [
+                ("diameter_mm", None), ("spool_width_mm", None),
+                ("spool_width_mm", sid), ("spool_width_mm", oid),
+            ])
+            self.assertTrue(all(r["protected"] and "token" not in r for r in preview["rows"]))
+            self.assertEqual(preview["rows"][0]["spool_ids"], sorted([sid, oid, nid]))
+            self.assertEqual(preview["rows"][0]["after"], 1.75)
+            self.assertEqual(preview["rows"][2]["spool_ids"], [sid])
+            self.assertEqual([r["known_signature"] for r in preview["rows"]], [True, True, True, False])
+            with self.assertRaises(admin_module.HTTPException) as exc:
+                await admin_module.apply_cleanup(admin_module.CleanupSelection(tokens=["unverified"]), db)
+            self.assertEqual(exc.exception.status_code, 409)
+
+        async with self.sessions() as db:
+            self.assertEqual((await db.get(Filament, fid)).diameter_mm, 5.29462817e-315)
+            self.assertEqual((await db.get(Spool, sid)).spool_width_mm, 11.489999771118164)
+
+    async def test_cleanup_exact_signatures_need_no_bambu_identity(self):
+        async with self.sessions() as db:
+            vendor = Manufacturer(name="Other vendor")
+            db.add(vendor)
+            await db.flush()
+            bad = Filament(manufacturer_id=vendor.id, designation="Unlinked", material_type="PLA",
+                           diameter_mm=5.29462817e-315)
+            normal = Filament(manufacturer_id=vendor.id, designation="Normal", material_type="PLA",
+                              diameter_mm=1.75, spool_width_mm=18)
+            db.add_all([bad, normal])
+            await db.flush()
+            exact = Spool(filament_id=normal.id, status_id=1, spool_width_mm=11.489999771118164)
+            narrow = Spool(filament_id=normal.id, status_id=1, spool_width_mm=18)
+            db.add_all([exact, narrow])
+            await db.commit()
+            rows = (await admin_module.preview_cleanup(db))["rows"]
+            self.assertEqual([(r["filament_id"], r["spool_id"]) for r in rows],
+                             [(bad.id, None), (normal.id, exact.id)])
+            self.assertEqual(rows[0]["spool_ids"], [])
+            self.assertTrue(all(r["known_signature"] and "token" in r for r in rows))
+
+    async def test_cleanup_applies_only_selected_exact_values_without_import_markers(self):
+        sid = await self.cleanup_fixture()
+        async with self.sessions() as db:
+            s = await db.get(Spool, sid)
+            f = await db.get(Filament, s.filament_id)
+            manufacturer = await db.get(Manufacturer, f.manufacturer_id)
+            manufacturer.custom_fields = {"filamentdb_id": 119}
+            f.custom_fields = {}
+            s.custom_fields = {"bambu_rfid_tag_1": "an-old-tag"}
+            narrow = Spool(filament_id=f.id, status_id=s.status_id, spool_width_mm=11.49)
+            db.add(narrow)
+            await db.commit()
+            fid, nid = f.id, narrow.id
+        async with self.sessions() as db:
+            preview = await admin_module.preview_cleanup(db)
+            self.assertEqual(preview["imports_checked"], 0)
+            self.assertEqual((await db.get(Filament, fid)).diameter_mm, 5.29462817e-315)
+            rows = preview["rows"]
+            self.assertEqual(sum("token" in r for r in rows), 3)
+            near = next(r for r in rows if r["spool_id"] == nid)
+            self.assertTrue(near["inventory_only"])
+            self.assertNotIn("token", near)
+            tokens = [r["token"] for r in rows if r["field"] == "diameter_mm" or r["spool_id"] == sid]
+            self.assertEqual(await admin_module.apply_cleanup(
+                admin_module.CleanupSelection(tokens=tokens), db), {"applied": 2})
+        async with self.sessions() as db:
+            f = await db.get(Filament, fid)
+            self.assertEqual(f.diameter_mm, 1.75)
+            self.assertEqual(f.spool_width_mm, 11.489999771118164)
+            self.assertIsNone((await db.get(Spool, sid)).spool_width_mm)
+            self.assertEqual((await db.get(Spool, nid)).spool_width_mm, 11.49)
+
+    async def test_cleanup_apply_revalidates_catalog_and_native_protection(self):
+        sid = await self.cleanup_fixture()
+        async with self.sessions() as db:
+            rows = (await admin_module.preview_cleanup(db))["rows"]
+            tokens = [r["token"] for r in rows if "token" in r]
+            self.assertEqual(len(tokens), 3)
+            s = await db.get(Spool, sid)
+            f = await db.get(Filament, s.filament_id)
+            f.fdb_protected = True
+            await db.commit()
+            protected = (await admin_module.preview_cleanup(db))["rows"]
+            self.assertTrue(protected and all(r["protected"] and "token" not in r for r in protected))
+            f.fdb_protected = False
+            f.custom_fields = {**f.custom_fields, "catalog_sources": {"filamentdb": {"id": 321}}}
+            await db.commit()
+            with self.assertRaises(admin_module.HTTPException) as exc:
+                await admin_module.apply_cleanup(admin_module.CleanupSelection(tokens=tokens), db)
+            self.assertEqual(exc.exception.status_code, 409)
+            self.assertEqual((await db.get(Spool, sid)).spool_width_mm, 11.489999771118164)
+            self.assertFalse(any("token" in row for row in (await admin_module.preview_cleanup(db))["rows"]))
+
+    async def test_cleanup_blocks_catalog_spool_links_and_inherited_protection(self):
+        sid = await self.cleanup_fixture()
+        async with self.sessions() as db:
+            s = await db.get(Spool, sid)
+            f = await db.get(Filament, s.filament_id)
+            manufacturer = await db.get(Manufacturer, f.manufacturer_id)
+            f.filamentdb_spool_profile_id = 123
+            await db.commit()
+            self.assertFalse(any("token" in row for row in (await admin_module.preview_cleanup(db))["rows"]))
+            f.filamentdb_spool_profile_id = None
+            manufacturer.fdb_protected = manufacturer.fdb_protect_filaments = True
+            await db.commit()
+            self.assertFalse(any("token" in row for row in (await admin_module.preview_cleanup(db))["rows"]))
+
+    async def test_cleanup_write_guard_checks_protection_after_preview_recheck(self):
+        sid = await self.cleanup_fixture()
+        async with self.sessions() as db:
+            s = await db.get(Spool, sid)
+            fid = s.filament_id
+            rows = (await admin_module.preview_cleanup(db))["rows"]
+            token = next(r["token"] for r in rows if r["spool_id"] == sid and r["field"] == "spool_width_mm")
+            real_review = cleanup_module.review
+
+            async def review_then_protect(session):
+                result = await real_review(session)
+                await session.execute(update(Filament).where(Filament.id == fid).values(fdb_protected=True))
+                return result
+
+            with patch.object(cleanup_module, "review", review_then_protect):
+                with self.assertRaises(admin_module.HTTPException) as exc:
+                    await admin_module.apply_cleanup(admin_module.CleanupSelection(tokens=[token]), db)
+            self.assertEqual(exc.exception.status_code, 409)
+            self.assertEqual((await db.get(Spool, sid)).spool_width_mm, 11.489999771118164)
 
     async def test_cleanup_alpha_keeps_original_color(self):
         sid = await self.create_imported_spool()
@@ -2502,7 +2648,7 @@ class PluginPackageTests(unittest.TestCase):
         plugin_dir = Path(__file__).resolve().parents[1] / "filascan_import"
         manifest = json.loads((plugin_dir / "plugin.json").read_text())
         self.assertEqual(manifest["plugin_key"], "filascan_import")
-        self.assertEqual(manifest["version"], "0.7.1")
+        self.assertEqual(manifest["version"], "0.7.3")
         self.assertEqual(
             manifest["homepage"], "https://github.com/MasonVX/filascan-import"
         )
@@ -2521,16 +2667,16 @@ class PluginPackageTests(unittest.TestCase):
 
         self.assertIn('class="page-shell"', page)
         self.assertIn('class="topbar"', page)
-        self.assertIn('class="language-switch"', page)
+        self.assertNotIn('class="language-switch"', page)
         self.assertNotIn('class="fm-sidebar"', page)
         self.assertNotIn('class="fm-content"', page)
         self.assertNotIn("/api/v1/plugin-nav", page)
         self.assertIn("/api/v1/me", page)
-        self.assertIn("localStorage.getItem('lang')", page)
+        self.assertIn("supportedLanguage(user.language)", page)
         self.assertIn("en: {", page)
         self.assertIn("de: {", page)
         self.assertIn('data-i18n="pageTitle"', page)
-        self.assertIn('data-i18n-aria="languageLabel"', page)
+        self.assertNotIn('data-lang=', page)
         self.assertIn('data-i18n="authorizedDevices"', page)
         self.assertIn("/api/v1/filascan-import/config", page)
         self.assertIn('href="/plugin-fonts.css"', page)
@@ -2574,7 +2720,7 @@ class PluginPackageTests(unittest.TestCase):
                 text=True,
             )
 
-            archive_path = output_dir / "filascan-import-0.7.1.zip"
+            archive_path = output_dir / "filascan-import-0.7.3.zip"
             checksum_path = archive_path.with_suffix(".zip.sha256")
             self.assertTrue(archive_path.is_file())
             self.assertTrue(checksum_path.is_file())

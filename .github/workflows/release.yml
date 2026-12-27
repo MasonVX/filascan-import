@@ -60,7 +60,7 @@ jobs:
           VERSION=$(python -c 'import json; print(json.load(open("filascan_import/plugin.json"))["version"])')
           release_args=(--generate-notes)
           case "$VERSION" in
-            0.3.0|0.4.2|0.5.0|0.6.0|0.7.0|0.7.1)
+            0.3.0|0.4.2|0.5.0|0.6.0|0.7.0|0.7.1|0.7.3)
               release_args=(--prerelease --latest=false --notes-file ".github/releases/$GITHUB_REF_NAME.md")
               ;;
           esac

@@ -109,23 +109,31 @@ No migration runs on installation.
 ### Review legacy Bambu imports
 
 Open **Data cleanup** on the plugin page. **Check imports** reads local records
-without changing them. The plugin recognizes Bambu tray IDs with FilaScan's
-length and production date fields. Only profiles with matching generation
-markers and exclusively imported spools are eligible. Manually selected
-spools are skipped. Catalog-linked profiles are protected. These checks are
-heuristics, so review each proposal and the affected spool IDs.
+without changing them. The known misdecoded diameter and exact legacy width
+are reported even without an import marker. Other widths below 20 mm are
+flagged for review on Bambu records. This includes archived spools and does
+not infer any replacement width or prove where the value came from. Profile
+findings list all linked spool IDs.
+
+The two exact legacy dimension values can be selected for correction even
+without import markers. Profiles linked to FilaMan-DB or protected in
+FilaMan, and their spools, stay read-only. A catalog link on the manufacturer
+alone does not block corrections to otherwise unlinked profiles. Review
+each proposal and its affected records before applying.
 
 - Correct only the known misdecoded diameter to 1.75 mm.
 - Clear the exact legacy width 11.489999771118164 mm separately on a spool
   or filament. No replacement width is inferred.
-- If all linked scans agree, supplement matching RGB with recorded alpha
-  by linking an RGBA color. Shared RGB colors remain unchanged.
+- Only for an unlinked, unprotected generated profile with exclusively
+  verified FilaScan imports, supplement matching RGB with recorded alpha
+  if all linked scans agree. Shared RGB colors remain unchanged.
 - Other suspicious measurements, including temperature, length and tare,
   are for manual review only. No weights or assignments are changed.
 
 Download the JSON preview with original values, select individual changes and
 confirm. This is a field-level record for manual recovery, not a database
-backup. POST rechecks the preview and rejects a stale selection as a whole.
+backup. POST rechecks the preview and verifies the old value, catalog links
+and protection when writing. It rejects a stale selection as a whole.
 GET and POST `/api/v1/filascan-import/cleanup` require device administration
 and filament and spool update permissions. POST also requires color creation.
 No data is submitted to FilaMan-DB.
