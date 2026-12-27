@@ -40,9 +40,6 @@
     .brand small { color:var(--muted); font-size:.75rem; }
     .topbar-actions { display:flex; align-items:center; gap:10px; }
     .back { color:var(--muted); font-weight:700; }
-    .language-switch { display:flex; gap:4px; padding:4px; border-radius:10px; background:var(--soft); }
-    .language-switch button { width:auto; min-height:32px; padding:0 10px; border:0; border-radius:7px; color:var(--muted); background:transparent; cursor:pointer; }
-    .language-switch button.active { color:var(--text); background:var(--surface); box-shadow:0 2px 8px rgba(0,0,0,.08); }
     .eyebrow { margin:0 0 6px; color:var(--accent2); font-size:.74rem; font-weight:800; letter-spacing:.12em; text-transform:uppercase; }
     h1 { margin:0; font-size:clamp(30px,5vw,48px); line-height:1.05; letter-spacing:-.04em; }
     .lead { max-width:760px; margin:13px 0 26px; color:var(--muted); font-size:1.02rem; }
@@ -71,6 +68,10 @@
     #cleanup .actions { flex-wrap:wrap; }
     #cleanup .device { grid-template-columns:auto minmax(0,1fr); }
     #cleanup .device-meta { margin-top:4px; }
+    #confirm-cleanup { width:min(440px,calc(100% - 32px)); padding:22px; color:var(--text); background:var(--surface); border:1px solid var(--border); border-radius:14px; box-shadow:var(--shadow); }
+    #confirm-cleanup::backdrop { background:rgba(0,0,0,.5); }
+    #confirm-cleanup .actions { justify-content:flex-end; flex-wrap:wrap; }
+    #confirm-cleanup .secondary { color:var(--text); background:var(--soft); }
   </style>
 </head>
 <body>
@@ -79,7 +80,6 @@
     <a class="brand" href="/"><img src="/logo.png" alt="FilaMan"><span><strong>FilaMan</strong><small data-i18n="appSubtitle">Filament management</small></span></a>
     <div class="topbar-actions">
       <a class="back" href="/admin/system" data-i18n="managePlugins">Manage plugins</a>
-      <div class="language-switch" aria-label="Language" data-i18n-aria="languageLabel"><button type="button" data-lang="en">EN</button><button type="button" data-lang="de">DE</button></div>
     </div>
   </nav>
   <div class="page">
@@ -118,15 +118,23 @@
       </section>
   </div>
 </main>
+<dialog id="confirm-cleanup" aria-labelledby="confirm-title" aria-describedby="confirm-count">
+  <h2 id="confirm-title" data-i18n="confirmChanges"></h2>
+  <p id="confirm-count"></p>
+  <form method="dialog" class="actions">
+    <button class="btn secondary" type="submit" value="cancel" data-i18n="cancel" autofocus></button>
+    <button class="btn" type="submit" value="confirm" data-i18n="confirmApply"></button>
+  </form>
+</dialog>
 
 <script>
 (() => {
   const messages = {
     en: {
-      appSubtitle:'Filament management', languageLabel:'Language', managePlugins:'Manage plugins', integrationPlugin:'Integration plugin', pageTitle:'FilaScan Spool Import', intro:'Explicitly select the registered devices allowed to send decoded spool data to FilaMan. A valid token from another device is not sufficient.', authorizedDevices:'Authorized devices', deviceHint:'Only active devices selected here may use the FilaScan import, location, archive and native RFID tag endpoints.', loadingDevices:'Loading devices…', saveSelection:'Save selection', identity:'Spool identity', identityHint:'Inventory imports use the canonical Bambu Tray UID. Native RFID tag binding is available only through the allow-listed device API.', locationSelection:'Location selection for new spools', locationManagement:'Location management for existing spools', archiveSupport:'Idempotent spool archiving and restoration', noDevices:'No devices are registered in FilaMan yet.', registered:'registered', inactive:'inactive', deviceId:'Device ID', unknownError:'Unknown error', loadFailed:'The configuration could not be loaded.', saving:'Saving…', saved:'Selection saved.', invalidDeviceId:'Device IDs must be positive.', invalidAllowlist:'One or more devices are unknown or inactive.'
+      appSubtitle:'Filament management', managePlugins:'Manage plugins', integrationPlugin:'Integration plugin', pageTitle:'FilaScan Spool Import', intro:'Explicitly select the registered devices allowed to send decoded spool data to FilaMan. A valid token from another device is not sufficient.', authorizedDevices:'Authorized devices', deviceHint:'Only active devices selected here may use the FilaScan import, location, archive and native RFID tag endpoints.', loadingDevices:'Loading devices…', saveSelection:'Save selection', identity:'Spool identity', identityHint:'Inventory imports use the canonical Bambu Tray UID. Native RFID tag binding is available only through the allow-listed device API.', locationSelection:'Location selection for new spools', locationManagement:'Location management for existing spools', archiveSupport:'Idempotent spool archiving and restoration', noDevices:'No devices are registered in FilaMan yet.', registered:'registered', inactive:'inactive', deviceId:'Device ID', unknownError:'Unknown error', loadFailed:'The configuration could not be loaded.', saving:'Saving…', saved:'Selection saved.', invalidDeviceId:'Device IDs must be positive.', invalidAllowlist:'One or more devices are unknown or inactive.'
     },
     de: {
-      appSubtitle:'Filamentverwaltung', languageLabel:'Sprache', managePlugins:'Plugins verwalten', integrationPlugin:'Integrations-Plugin', pageTitle:'FilaScan-Spulenimport', intro:'Wähle explizit die registrierten Geräte aus, die dekodierte Spulendaten an FilaMan senden dürfen. Ein gültiger Token eines anderen Geräts reicht nicht aus.', authorizedDevices:'Autorisierte Geräte', deviceHint:'Nur hier ausgewählte aktive Geräte dürfen die FilaScan-Endpunkte für Import, Standort, Archivierung und native RFID-Tags verwenden.', loadingDevices:'Geräte werden geladen …', saveSelection:'Auswahl speichern', identity:'Spulenidentität', identityHint:'Inventarimporte verwenden die kanonische Bambu-Tray-UID. Native RFID-Tags können nur über die API für freigegebene Geräte gebunden werden.', locationSelection:'Standortauswahl für neue Spulen', locationManagement:'Standortverwaltung bestehender Spulen', archiveSupport:'Idempotente Archivierung und Wiederherstellung', noDevices:'In FilaMan sind noch keine Geräte registriert.', registered:'registriert', inactive:'inaktiv', deviceId:'Geräte-ID', unknownError:'Unbekannter Fehler', loadFailed:'Die Konfiguration konnte nicht geladen werden.', saving:'Wird gespeichert …', saved:'Auswahl gespeichert.', invalidDeviceId:'Geräte-IDs müssen positiv sein.', invalidAllowlist:'Mindestens ein Gerät ist unbekannt oder inaktiv.'
+      appSubtitle:'Filamentverwaltung', managePlugins:'Plugins verwalten', integrationPlugin:'Integrations-Plugin', pageTitle:'FilaScan-Spulenimport', intro:'Wähle explizit die registrierten Geräte aus, die dekodierte Spulendaten an FilaMan senden dürfen. Ein gültiger Token eines anderen Geräts reicht nicht aus.', authorizedDevices:'Autorisierte Geräte', deviceHint:'Nur hier ausgewählte aktive Geräte dürfen die FilaScan-Endpunkte für Import, Standort, Archivierung und native RFID-Tags verwenden.', loadingDevices:'Geräte werden geladen …', saveSelection:'Auswahl speichern', identity:'Spulenidentität', identityHint:'Inventarimporte verwenden die kanonische Bambu-Tray-UID. Native RFID-Tags können nur über die API für freigegebene Geräte gebunden werden.', locationSelection:'Standortauswahl für neue Spulen', locationManagement:'Standortverwaltung bestehender Spulen', archiveSupport:'Idempotente Archivierung und Wiederherstellung', noDevices:'In FilaMan sind noch keine Geräte registriert.', registered:'registriert', inactive:'inaktiv', deviceId:'Geräte-ID', unknownError:'Unbekannter Fehler', loadFailed:'Die Konfiguration konnte nicht geladen werden.', saving:'Wird gespeichert …', saved:'Auswahl gespeichert.', invalidDeviceId:'Geräte-IDs müssen positiv sein.', invalidAllowlist:'Mindestens ein Gerät ist unbekannt oder inaktiv.'
     }
   };
   // Only copy the design tokens used by this page. The host may load its
@@ -174,40 +182,39 @@
     });
   }
   Object.assign(messages.de, {
-    cleanupTitle:'Datenbereinigung', cleanupHint:'Prüft lokale Bambu-Importe von FilaScan. Wähle die Korrekturen einzeln aus und lade vor dem Anwenden die JSON-Sicherung herunter. Änderungen am Filament betreffen alle zugehörigen Spulen.',
+    cleanupTitle:'Datenbereinigung', cleanupHint:'Die Prüfung ändert keine Daten. Exakt bekannte Maßfehler an unverknüpften, ungeschützten Profilen und deren Spulen kannst du nach dem JSON-Download einzeln auswählen und bestätigen.',
     inspect:'Importe prüfen', backup:'Vorschau mit Originalwerten sichern', apply:'Auswahl übernehmen',
-    checked:'Geprüfte Filamente', findings:'Hinweise und Vorschläge', protectedRow:'Zuordnung nicht eindeutig oder geschützt', review:'Nur prüfen', clear:'Wert entfernen',
-    spool:'Spule', spools:'Spulen', confirmChanges:'Ausgewählte Änderungen jetzt übernehmen?', done:'Übernommen',
+    checked:'Geprüfte Profile', importsChecked:'Davon Profile mit Importmerkmalen', findings:'Hinweise und Vorschläge', noFindings:'Keine der geprüften Auffälligkeiten gefunden.',
+    protectedRow:'Mit FilaMan-DB verknüpft, geschützt oder nicht eindeutig zugeordnet', inventoryOnly:'Nur Hinweis', knownSignature:'Bekannter Altwert', narrowWidth:'Ungewöhnlich schmal', review:'Nur prüfen', clear:'Wert entfernen', reference:'Erwarteter Wert',
+    spool:'Spule', spools:'Verknüpfte Spulen', noSpools:'Keine verknüpften Spulen', confirmChanges:'Korrekturen übernehmen?', confirmCount:'Ausgewählte Änderungen:', confirmApply:'Änderungen bestätigen', cancel:'Abbrechen', done:'Übernommen',
     diameter_mm:'Filamentdurchmesser (mm)', spool_width_mm:'Spulenbreite (mm)', bambu_filament_length_m:'Filamentlänge (m)',
     empty_spool_weight_g:'Tara und Gewichtsangaben prüfen (g)', drying_temp_c:'Trocknung (°C)', drying_time_hours:'Trocknungsdauer (h)',
     extruder_temp_range_c:'Düse (°C)', bed_temp_range_c:'Druckbett (°C)', bambu_primary_rgba:'Hauptfarbe', bambu_secondary_rgba:'Zweitfarbe',
     stale:'Die Daten haben sich geändert. Bitte erneut prüfen.', wait:'Prüfung läuft …'
   });
   Object.assign(messages.en, {
-    cleanupTitle:'Data cleanup', cleanupHint:'Review local Bambu imports from FilaScan. Select individual corrections and download the JSON backup before applying. Filament changes affect all associated spools.',
+    cleanupTitle:'Data cleanup', cleanupHint:'Checking does not change any data. After downloading the JSON preview, you can select and confirm exact legacy dimension fixes on unlinked, unprotected profiles and their spools.',
     inspect:'Check imports', backup:'Save preview with original values', apply:'Apply selection',
-    checked:'Filaments checked', findings:'Findings', protectedRow:'Unverified or protected profile', review:'Review only', clear:'Clear value',
-    spool:'Spool', spools:'Spools', confirmChanges:'Apply selected changes now?', done:'Applied',
+    checked:'Profiles checked', importsChecked:'Profiles with import markers', findings:'Findings', noFindings:'None of the checked issues were found.',
+    protectedRow:'Linked to FilaMan-DB, protected or unverified', inventoryOnly:'Review only', knownSignature:'Known legacy value', narrowWidth:'Unusually narrow', review:'Review only', clear:'Clear value', reference:'Expected value',
+    spool:'Spool', spools:'Linked spools', noSpools:'No linked spools', confirmChanges:'Apply corrections?', confirmCount:'Selected changes:', confirmApply:'Confirm changes', cancel:'Cancel', done:'Applied',
     diameter_mm:'Filament diameter (mm)', spool_width_mm:'Spool width (mm)', bambu_filament_length_m:'Filament length (m)',
     empty_spool_weight_g:'Check tare and weights (g)', drying_temp_c:'Drying (°C)', drying_time_hours:'Drying time (h)',
     extruder_temp_range_c:'Nozzle (°C)', bed_temp_range_c:'Bed (°C)', bambu_primary_rgba:'Primary color', bambu_secondary_rgba:'Secondary color',
     stale:'Data changed. Check imports again.', wait:'Checking …'
   });
-  let lang = localStorage.getItem('lang') === 'de' ? 'de' : 'en';
+  const supportedLanguage = value => String(value || '').toLowerCase().split(/[-_]/)[0] === 'de' ? 'de' : 'en';
+  let lang = supportedLanguage(navigator.language);
   const tr = key => messages[lang][key] || messages.en[key] || key;
   const translate = () => {
     document.documentElement.lang = lang;
     document.querySelectorAll('[data-i18n]').forEach(node => { node.textContent = tr(node.dataset.i18n); });
-    document.querySelectorAll('[data-i18n-aria]').forEach(node => { node.setAttribute('aria-label', tr(node.dataset.i18nAria)); });
-    document.querySelectorAll('[data-lang]').forEach(button => button.classList.toggle('active', button.dataset.lang === lang));
     document.title = `${tr('pageTitle')} · FilaMan`;
   };
-  document.querySelectorAll('[data-lang]').forEach(button => button.addEventListener('click', () => { lang = button.dataset.lang; localStorage.setItem('lang', lang); translate(); renderDevices(currentDevices); renderReview(); }));
 
   const devicesNode = document.getElementById('devices');
   const saveButton = document.getElementById('save');
   const messageNode = document.getElementById('message');
-  let currentDevices = [];
   const csrfToken = () => document.cookie.split('; ').find(value => value.startsWith('csrf_token='))?.split('=').slice(1).join('=') || '';
   const showMessage = (text, kind='') => { messageNode.textContent=text; messageNode.className=kind; };
   const errorMessage = error => {
@@ -224,10 +231,10 @@
     return payload;
   }
   function renderDevices(devices) {
-    currentDevices=devices || [];
+    devices=devices || [];
     devicesNode.replaceChildren();
-    if (!currentDevices.length) { const empty=document.createElement('p'); empty.className='empty'; empty.textContent=tr('noDevices'); devicesNode.appendChild(empty); saveButton.disabled=true; return; }
-    for (const device of currentDevices) {
+    if (!devices.length) { const empty=document.createElement('p'); empty.className='empty'; empty.textContent=tr('noDevices'); devicesNode.appendChild(empty); saveButton.disabled=true; return; }
+    for (const device of devices) {
       const row=document.createElement('label'); row.className='device';
       const checkbox=document.createElement('input'); checkbox.type='checkbox'; checkbox.dataset.deviceId=String(device.id); checkbox.checked=Boolean(device.allowed); checkbox.disabled=!device.is_active;
       const details=document.createElement('div'); const name=document.createElement('div'); name.className='device-name'; name.textContent=device.name;
@@ -241,6 +248,7 @@
   const cleanupPath='/api/v1/filascan-import/cleanup';
   const inspect=document.getElementById('inspect'), backup=document.getElementById('backup'), apply=document.getElementById('apply');
   const findings=document.getElementById('findings'), summary=document.getElementById('summary'), result=document.getElementById('result');
+  const confirmDialog=document.getElementById('confirm-cleanup');
   let preview=null, backedUp=false, busy=false;
   const selected=()=>Array.from(findings.querySelectorAll('input:checked'), input=>input.value);
   function cleanupButtons() {
@@ -249,15 +257,28 @@
     apply.disabled=busy || !backedUp || !selected().length;
   }
   function renderReview() {
+    const selection=new Set(selected());
     findings.replaceChildren();
     summary.textContent='';
     if (!preview) return;
-    summary.textContent=tr('checked')+' '+preview.checked+' · '+tr('findings')+' '+preview.rows.length;
+    const counts=[tr('checked')+' '+preview.checked, tr('findings')+' '+preview.rows.length];
+    if (preview.imports_checked!=null) counts.splice(1,0,tr('importsChecked')+' '+preview.imports_checked);
+    if (!preview.rows.length) counts.push(tr('noFindings'));
+    summary.textContent=counts.join(' · ');
     for (const row of preview.rows) {
-      const item=document.createElement('label'), box=document.createElement('input'), details=document.createElement('div');
+      const item=document.createElement(row.token ? 'label' : 'div'), details=document.createElement('div');
       item.className='device';
-      box.type='checkbox'; box.disabled=!row.token; box.value=row.token || '';
-      const ids=row.spool_id ? tr('spool')+' #'+row.spool_id : tr('spools')+' #'+row.spool_ids.join(', #');
+      if (row.token) {
+        const box=document.createElement('input');
+        box.type='checkbox'; box.value=row.token; box.checked=selection.has(row.token);
+        item.append(box);
+      } else {
+        const spacer=document.createElement('span');
+        spacer.setAttribute('aria-hidden','true');
+        item.append(spacer);
+      }
+      const ids=row.spool_id ? tr('spool')+' #'+row.spool_id
+        : row.spool_ids.length ? tr('spools')+' #'+row.spool_ids.join(', #') : tr('noSpools');
       details.textContent=row.name+' (#'+row.filament_id+') · '+ids;
       const change=document.createElement('div');
       change.className='device-meta';
@@ -267,8 +288,15 @@
         if (typeof v==='number') return v.toLocaleString(lang,{maximumSignificantDigits:9});
         return typeof v==='object' ? JSON.stringify(v) : String(v);
       };
-      change.textContent=tr(row.field)+' · '+value(row.before)+(row.token ? ' → '+(row.after==null ? tr('clear') : value(row.after)) : ' · '+tr(row.protected ? 'protectedRow' : 'review'));
-      details.append(change); item.append(box,details); findings.append(item);
+      change.textContent=tr(row.field)+' · '+value(row.before);
+      if (row.token) change.textContent+=' → '+(row.after==null ? tr('clear') : value(row.after));
+      else {
+        if (row.known_signature) change.textContent+=' · '+tr('knownSignature');
+        else if (row.inventory_only) change.textContent+=' · '+tr('narrowWidth');
+        if (row.known_signature && row.after!=null) change.textContent+=' · '+tr('reference')+' '+value(row.after);
+        change.textContent+=' · '+tr(row.protected ? 'protectedRow' : row.inventory_only ? 'inventoryOnly' : 'review');
+      }
+      details.append(change); item.append(details); findings.append(item);
     }
     cleanupButtons();
   }
@@ -288,9 +316,16 @@
     setTimeout(()=>URL.revokeObjectURL(link.href),30000);
     backedUp=true; cleanupButtons();
   };
-  apply.onclick=async()=>{
+  apply.onclick=()=>{
+    if (busy || !backedUp || !selected().length || confirmDialog.open) return;
+    document.getElementById('confirm-count').textContent=tr('confirmCount')+' '+selected().length;
+    confirmDialog.returnValue='cancel';
+    confirmDialog.showModal();
+  };
+  confirmDialog.onclose=async()=>{
+    if (confirmDialog.returnValue!=='confirm' || busy) return;
     const tokens=selected();
-    if (!tokens.length || !backedUp || !confirm(tr('confirmChanges')+' ('+tokens.length+')')) return;
+    if (!tokens.length || !backedUp) return;
     busy=true; cleanupButtons();
     try {
       const response=await api(cleanupPath,{method:'POST',body:JSON.stringify({tokens})});
@@ -302,10 +337,11 @@
     } finally { busy=false; cleanupButtons(); }
   };
   async function initLanguage() {
-    try { const me=await fetch('/api/v1/me',{credentials:'same-origin'}); if (me.status===401) { location.href='/login'; return; } if (me.ok) { const user=await me.json(); if (user.language==='de' || user.language==='en') { lang=user.language; localStorage.setItem('lang',lang); } } } catch {}
+    try { const me=await fetch('/api/v1/me',{credentials:'same-origin'}); if (me.status===401) { location.href='/login'; return; } if (me.ok) { const user=await me.json(); if (user.language) lang=supportedLanguage(user.language); } } catch {}
     translate();
+    load();
   }
-  translate(); initLanguage(); load();
+  translate(); initLanguage();
 })();
 </script>
 </body>
