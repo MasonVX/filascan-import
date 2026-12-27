@@ -15,8 +15,8 @@ classifiers = [
 ]
 
 [project.urls]
-Repository = "https://github.com/MasonVX/filascan-import"
-Issues = "https://github.com/MasonVX/filascan-import/issues"
+Repository = "https://github.com/MasonVX/spool-scanner-plugin"
+Issues = "https://github.com/MasonVX/spool-scanner-plugin/issues"
 
 [tool.pytest.ini_options]
 pythonpath = ["."]
