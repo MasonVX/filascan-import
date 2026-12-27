@@ -1,19 +1,19 @@
-# FilaScan Spool Import
+# Spool Scanner for FilaMan
 
-Version 0.4.0. This directory is the installable FilaMan plugin payload.
+Requires scanner firmware using `/api/v1/devices/spool-scanner/`. Update both components together.
 
 FilaMan integration plugin providing:
 
-- `GET /api/v1/devices/filascan/status`
-- `POST /api/v1/devices/filascan/import-spool?type=bambu`
-- `POST /api/v1/devices/filascan/spools/{spool_id}/location`
-- `POST /api/v1/devices/filascan/spools/{spool_id}/archive`
-- `POST /api/v1/devices/filascan/rfid-tags/check`
-- `POST /api/v1/devices/filascan/rfid-tags/bind`
-- `POST /api/v1/devices/filascan/rfid-tags/resolve`
+- `GET /api/v1/devices/spool-scanner/status`
+- `POST /api/v1/devices/spool-scanner/import-spool?type=bambu`
+- `POST /api/v1/devices/spool-scanner/spools/{spool_id}/location`
+- `POST /api/v1/devices/spool-scanner/spools/{spool_id}/archive`
+- `POST /api/v1/devices/spool-scanner/rfid-tags/check`
+- `POST /api/v1/devices/spool-scanner/rfid-tags/bind`
+- `POST /api/v1/devices/spool-scanner/rfid-tags/resolve`
 
 Requests authenticate with an existing FilaMan Device token. Open the plugin
-page in FilaMan, select the already registered FilaScan device, and save the
+page in FilaMan, select the already registered Spool Scanner device, and save the
 allow-list. Until a device is explicitly selected, every import is denied.
 
 The request's 32-character Block-9 Tray UUID is normalized and stored as
@@ -45,7 +45,7 @@ uppercase contiguous hexadecimal and accept only 4, 7, or 10 byte identifiers
 (8, 14, or 20 hex characters). The administrator must enable the device in the
 FilaScan plugin configuration before any route is available to it.
 
-`POST /api/v1/devices/filascan/rfid-tags/check` is a non-mutating preflight:
+`POST /api/v1/devices/spool-scanner/rfid-tags/check` is a non-mutating preflight:
 
 ```json
 {"spool_id": 42, "chip_uid": "04A1B2C3D4E5F6"}
@@ -54,13 +54,13 @@ FilaScan plugin configuration before any route is available to it.
 It returns `status: "ready"` plus the first free native FilaMan slot, or
 `status: "already_bound"` when this exact chip is already assigned to that
 spool. The check is not a reservation. The device must call
-`POST /api/v1/devices/filascan/rfid-tags/bind` only after a successful physical
+`POST /api/v1/devices/spool-scanner/rfid-tags/bind` only after a successful physical
 write and read-back verification. Bind rechecks current ownership and returns
 `status: "bound"` or the idempotent `"already_bound"`. It never steals a UID
 from another spool or location and never replaces an occupied slot; conflicts
 and a full spool return `409`. Archived spools also reject new tag bindings.
 
-`POST /api/v1/devices/filascan/rfid-tags/resolve` accepts `{"chip_uid": "..."}`
+`POST /api/v1/devices/spool-scanner/rfid-tags/resolve` accepts `{"chip_uid": "..."}`
 and resolves the UID through FilaMan's native `Spool.rfid_uid` and
 `Spool.rfid_uid_2` fields. An unassigned UID returns `status: "not_found"`.
 The slot names in the response are `rfid_uid` and `rfid_uid_2`. On older

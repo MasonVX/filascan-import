@@ -9,14 +9,16 @@ OpenPrintTag spool data from an authorized NFC scanner. The scanner uses its
 existing Device token; the plugin handles the inventory changes without
 granting general-purpose inventory permissions.
 
-Previously named **FilaScan Spool Import**. Existing users can upgrade in
-place: the plugin key, configuration and API routes are unchanged.
+**Breaking change:** Update the scanner firmware and plugin together.
+All device routes now use `/api/v1/devices/spool-scanner/`. Older scanner
+firmware cannot access the plugin. The plugin key, device registrations
+and configuration stay unchanged.
 
 [Stable download](https://github.com/MasonVX/filascan-import/releases/latest)
 
 With 0.5.0 and compatible firmware, enabling Auto-assignment on the FilaMan device
 advertises `auto_assign` in the status response. After an online scan the device
-calls `POST /api/v1/devices/filascan/spools/{spool_id}/auto-assign` with `{}`.
+calls `POST /api/v1/devices/spool-scanner/spools/{spool_id}/auto-assign` with `{}`.
 The plugin rechecks the device setting, loads the active spool from FilaMan and
 uses the configured timeout. An `armed` response means a connected printer driver
 accepted the pending scan. No weight or opening event is recorded. Drivers that
@@ -24,14 +26,14 @@ support a shared claim can wait together. Otherwise only the first eligible
 driver is armed. Printer writes follow the driver's read-only setting.
 
 Authorized devices can create an unbound spool with
-`POST /api/v1/devices/filascan/spools`. Supply `filament_id`, `location_id`,
+`POST /api/v1/devices/spool-scanner/spools`. Supply `filament_id`, `location_id`,
 `filament_weight_g` (net grams), and a unique UUID `request_id`. Reuse the
 same request ID and parameters after an uncertain response. The response
 contains `status` (created or existing) and `spool_id`. The catalog's
 default spool weight supplies the tare, with a 250 g fallback. Only new
 spools and user-managed locations are supported.
 
-`GET /api/v1/devices/filascan/web-write/{spool_id}` returns
+`GET /api/v1/devices/spool-scanner/web-write/{spool_id}` returns
 `pending: true` and the original `issued_at` timestamp only for the authorized device's matching pending write
 within 90 seconds, with no replacement slot requested. Otherwise it returns
 `pending: false` without `issued_at`. RFID binding remains a
@@ -85,12 +87,12 @@ is denied with HTTP 403.
 ## Endpoints
 
 ```http
-GET /api/v1/devices/filascan/status
+GET /api/v1/devices/spool-scanner/status
 Authorization: Device dev.<id>.<secret>
 ```
 
 ```http
-POST /api/v1/devices/filascan/import-spool?type=bambu
+POST /api/v1/devices/spool-scanner/import-spool?type=bambu
 Authorization: Device dev.<id>.<secret>
 Content-Type: application/json
 ```
@@ -143,7 +145,7 @@ No data is submitted to FilaMan-DB.
 
 ### Create a spool from the scanner
 
-An authorized scanner can send `POST /api/v1/devices/filascan/spools` with
+An authorized scanner can send `POST /api/v1/devices/spool-scanner/spools` with
 `filament_id`, `location_id`, `filament_weight_g` and a UUID in `request_id`.
 The scanner includes `chip_uid` to reject a sticker already assigned to a
 spool or location before creating the spool. The endpoint returns `spool_id`.
@@ -153,11 +155,11 @@ separately after the scanner verifies the written sticker.
 ### Reuse a sticker
 
 With `location_sticker_clear` (0.6.0+), the scanner checks the location ID and chip UID at
-`POST /api/v1/devices/filascan/rfid-tags/release-location` before clearing the sticker.
+`POST /api/v1/devices/spool-scanner/rfid-tags/release-location` before clearing the sticker.
 Only a verified empty sticker releases the matching identifier on a regular storage location.
 
 With `sticker_clear` (0.4.2+), the scanner checks ownership at
-`POST /devices/filascan/rfid-tags/release` with `verified_empty=false`.
+`POST /devices/spool-scanner/rfid-tags/release` with `verified_empty=false`.
 Only after explicit confirmation, erasing the scanner's record and verifying
 readback does it send `verified_empty=true` to release the single matching
 UID. Active and archived spools keep their history and other identifiers.
@@ -173,9 +175,9 @@ the transfer. Older clients omit the field and retain add-only behavior.
 ### Native RFID binding
 
 ```http
-POST /api/v1/devices/filascan/rfid-tags/check
-POST /api/v1/devices/filascan/rfid-tags/bind
-POST /api/v1/devices/filascan/rfid-tags/resolve
+POST /api/v1/devices/spool-scanner/rfid-tags/check
+POST /api/v1/devices/spool-scanner/rfid-tags/bind
+POST /api/v1/devices/spool-scanner/rfid-tags/resolve
 Authorization: Device dev.<id>.<secret>
 Content-Type: application/json
 ```
@@ -196,7 +198,7 @@ changed by tag operations. Archived spools cannot receive new bindings.
 ### Review a scanned filament
 
 The status flag `import_review` enables the following device routes under
-`/api/v1/devices/filascan`. Both accept the existing Bambu or OpenPrintTag scan payload.
+`/api/v1/devices/spool-scanner`. Both accept the existing Bambu or OpenPrintTag scan payload.
 
 1. `POST /match-spool` is read-only. A known external ID or a single safe product
    returns `matched`. Otherwise the result is `selection_required` with up to five
@@ -217,7 +219,7 @@ a normalized product name and compatible ordered colors. Similarity only ranks
 suggestions. An explicit selection applies to one spool.
 
 ```http
-POST /api/v1/devices/filascan/spools/<spool_id>/location
+POST /api/v1/devices/spool-scanner/spools/<spool_id>/location
 Authorization: Device dev.<id>.<secret>
 Content-Type: application/json
 
@@ -225,7 +227,7 @@ Content-Type: application/json
 ```
 
 ```http
-POST /api/v1/devices/filascan/spools/<spool_id>/archive
+POST /api/v1/devices/spool-scanner/spools/<spool_id>/archive
 Authorization: Device dev.<id>.<secret>
 Content-Type: application/json
 
