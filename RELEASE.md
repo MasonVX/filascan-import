@@ -4,7 +4,7 @@ The next version is planned as `filascan-import-v2.0.0` because the scanner
 device API paths change without aliases. The supported FilaMan minimum is
 3.14.0. Do not tag or publish it without approval and a compatible firmware
 release using `/api/v1/devices/spool-scanner/`. Keep the 1.0.1 release
-available for users on the old firmware.
+available for users on the old firmware before publishing 2.0.0.
 
 1. Confirm that `filascan_import/plugin.json`, `filascan_import/__init__.py`
    and `pyproject.toml` contain the same version.

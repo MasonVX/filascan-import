@@ -324,9 +324,9 @@ After installation:
 Version 2.0.0 requires FilaMan 3.14.0 or newer and scanner firmware containing
 the new `/api/v1/devices/spool-scanner/` routes (firmware commit `3cae8f8` or
 a compatible successor). There is no alias for `/api/v1/devices/filascan/`.
-Keep [plugin 1.0.1](https://github.com/MasonVX/filascan-import/releases/tag/filascan-import-v1.0.1)
-with firmware that uses the old routes. Update both components together and
-roll back both if needed.
+Firmware using the old routes needs the previous plugin (1.0.1). Keep a copy
+of its ZIP before upgrading. Update both components together and roll back
+both if needed.
 
 This repository contains only the FilaMan integration plugin. The scanner
 firmware is maintained separately in [MasonVX/FilaScan](https://github.com/MasonVX/FilaScan).
