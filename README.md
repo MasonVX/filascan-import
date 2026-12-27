@@ -186,6 +186,11 @@ integration therefore checks this plugin against the current public
 [Fire-Devils/filaman-system](https://github.com/Fire-Devils/filaman-system)
 backend before building a release artifact.
 
+The configuration page follows FilaMan's Brand, Light and Dark themes while
+embedded in its same-origin frame. It loads Space Grotesk from
+`/plugin-fonts.css` and has local color and system font fallbacks for standalone
+use and older installations.
+
 ## Local tests
 
 The tests need a FilaMan backend checkout on `PYTHONPATH`:
@@ -193,6 +198,13 @@ The tests need a FilaMan backend checkout on `PYTHONPATH`:
 ```bash
 PYTHONPATH=/path/to/filaman/backend:. \
   /path/to/filaman/backend/.venv/bin/python -m unittest discover -s tests -v
+```
+
+Run the browser regression with Chrome and the FilaMan frontend dependencies
+installed. Set `FILAMAN_FRONTEND` if the checkout is elsewhere.
+
+```bash
+NODE_PATH=../filaman-system/frontend/node_modules node tests/theme-frame.cjs
 ```
 
 ## Building a release

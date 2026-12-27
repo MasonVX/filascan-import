@@ -1641,8 +1641,13 @@ class PluginPackageTests(unittest.TestCase):
         self.assertIn('data-i18n-aria="languageLabel"', page)
         self.assertIn('data-i18n="authorizedDevices"', page)
         self.assertIn("/api/v1/filascan-import/config", page)
-        self.assertIn('[data-theme="brand"] { color-scheme:dark;', page)
-        self.assertIn("localStorage.getItem('theme') || 'brand'", page)
+        self.assertIn('href="/plugin-fonts.css"', page)
+        self.assertIn(':root[data-theme="light"]', page)
+        self.assertIn(':root[data-theme="dark"]', page)
+        self.assertIn("function syncHostTheme()", page)
+        self.assertIn("observer.observe(themeHost", page)
+        self.assertIn("onStylesheetLoad", page)
+        self.assertIn("'--font-sans'", page)
 
     def test_public_and_admin_routes_are_exported(self):
         from filascan_import import router as router_module
