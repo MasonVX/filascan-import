@@ -1,13 +1,16 @@
-# FilaScan Spool Import for FilaMan
+# Spool Scanner for FilaMan
 
 [![CI](https://github.com/MasonVX/filascan-import/actions/workflows/ci.yml/badge.svg)](https://github.com/MasonVX/filascan-import/actions/workflows/ci.yml)
 [![Release](https://img.shields.io/github/v/release/MasonVX/filascan-import?display_name=tag)](https://github.com/MasonVX/filascan-import/releases)
 [![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
 
-An independent FilaMan integration plugin that accepts decoded Bambu and OpenPrintTag spool data
-from an authorized FilaScan device. FilaScan only needs its existing Device token;
-the plugin performs the narrowly scoped inventory transaction without granting
-generic manufacturer, color, filament or spool CRUD scopes.
+An independent FilaMan integration plugin that imports decoded Bambu and
+OpenPrintTag spool data from an authorized NFC scanner. The scanner uses its
+existing Device token; the plugin handles the inventory changes without
+granting general-purpose inventory permissions.
+
+Previously named **FilaScan Spool Import**. Existing users can upgrade in
+place: the plugin key, configuration and API routes are unchanged.
 
 [Stable download](https://github.com/MasonVX/filascan-import/releases/latest)
 
@@ -73,8 +76,8 @@ allow-listed device binding and resolution.
 FilaMan's normal `Authorization: Device dev.<id>.<secret>` authentication is
 used. Generic inventory permissions are not required.
 
-After installation, open **FilaScan Spool Import** in FilaMan's navigation. The
-page lists the already registered devices. Select the FilaScan device and save
+After installation, open **Spool Scanner** in FilaMan's navigation. The
+page lists the already registered devices. Select your scanner and save
 the allow-list. No `device_type`, environment variable or generic inventory
 scope is required. Until at least one device is selected, every import request
 is denied with HTTP 403.
@@ -155,7 +158,7 @@ Only a verified empty sticker releases the matching identifier on a regular stor
 
 With `sticker_clear` (0.4.2+), the scanner checks ownership at
 `POST /devices/filascan/rfid-tags/release` with `verified_empty=false`.
-Only after explicit confirmation, erasing the FilaScan record and verifying
+Only after explicit confirmation, erasing the scanner's record and verifying
 readback does it send `verified_empty=true` to release the single matching
 UID. Active and archived spools keep their history and other identifiers.
 
@@ -242,20 +245,20 @@ inventory fields are not overwritten; missing source metadata may be added.
 
 For an existing spool, the location endpoint moves it through FilaMan's
 `SpoolService`. This records a `move_location` event attributed to the
-authorized FilaScan device and publishes the normal `spools_changed` event.
+authorized scanner and publishes the normal `spools_changed` event.
 Selecting the current location succeeds without creating a duplicate movement
-event. The response still uses `status: "moved"` for FilaScan compatibility.
+event. The response still uses `status: "moved"` for firmware compatibility.
 
 The archive endpoint changes the spool to FilaMan's system `archived` status
 through the normal status-event service and attributes the event to the
-authorized FilaScan device. Archiving an already archived spool succeeds
+authorized scanner. Archiving an already archived spool succeeds
 without creating another event. The spool and its external Tray UID remain in
 the database. A later deliberate import of that Tray UID restores the same
 record to an active status without moving it or creating a duplicate spool.
 
 After explicit confirmation of a new Bambu filament, the plugin creates a predictable FilamentDB-style fallback such as
 `Pure - Pure White (17100)`. A structurally verified fallback from an older
-plugin version is renamed to this form on the next scan, even if FilaScan's
+plugin version is renamed to this form on the next scan, even if the scanner's
 material label has changed in the meantime; user-created and catalog names are
 never rewritten. The normalized five-digit product identity is also written as
 `article_number`, the same canonical field used by the independent Bambu plugin.
@@ -264,7 +267,7 @@ The human-readable color remains available through FilaMan's native color and
 
 ## Shared metadata fields
 
-FilaScan keeps the visible extra-field list intentionally small and follows the
+Spool Scanner keeps the visible extra-field list intentionally small and follows the
 same metadata contract as the Bambu Lab plugin:
 
 | Field | Target | Purpose |
@@ -294,7 +297,7 @@ prefers exact alpha and accepts legacy RGB if no exact match exists. Different
 explicit alpha values never match. Existing catalog colors, temperature fields
 and spool weights are preserved.
 
-Upgrading removes obsolete FilaScan-owned field definitions on the next scan
+Upgrading removes obsolete plugin-owned field definitions on the next scan
 while retaining existing record data. Legacy `bambu_color_code` and
 `bambu_product_code` values remain readable, but new imports write only the
 canonical `article_number`.
@@ -310,20 +313,20 @@ mounted under `/api/v1` by FilaMan.
 After installation:
 
 1. Restart FilaMan when requested.
-2. Open **FilaScan Spool Import** from FilaMan's plugin navigation.
-3. Select the registered FilaScan device and save the allow-list.
-4. Configure the matching FilaMan URL and Device token on FilaScan.
+2. Open **Spool Scanner** from FilaMan's plugin navigation.
+3. Select the registered scanner and save the allow-list.
+4. Configure the matching FilaMan URL and Device token on the scanner.
 
 ## Compatibility and independence
 
-Version 1.0.0 requires FilaMan 3.14.0 or newer. For the scanner-side review of
-uncertain matches, use a FilaScan firmware build that supports the import
+Version 1.0.1 requires FilaMan 3.14.0 or newer. For the scanner-side review of
+uncertain matches, use a scanner firmware build that supports the import
 review API, such as [0.3.0-beta.18](https://github.com/MasonVX/FilaScan/releases/tag/filascan-v0.3.0-beta.18).
 Older firmware can report a conflict on uncertain imports. The plugin's
 stable release does not change the scanner firmware release channel.
 
-This repository contains only the FilaMan integration plugin. FilaScan firmware
-is maintained separately in [MasonVX/FilaScan](https://github.com/MasonVX/FilaScan).
+This repository contains only the FilaMan integration plugin. The scanner
+firmware is maintained separately in [MasonVX/FilaScan](https://github.com/MasonVX/FilaScan).
 The plugin is independent of the Bambu Cloud Connect integration and the Bambu
 Lab printer driver. Bambu integrations share `external_id=bambulab:<TRAY_UUID>`;
 OpenPrintTag inventory uses its separate `openprinttag:<instance-uuid>` namespace.
@@ -383,6 +386,6 @@ responsible for reviewing and publishing all changes.
 
 ## License
 
-FilaScan Import is released under the [MIT License](LICENSE). FilaMan, FilaScan,
+Spool Scanner is released under the [MIT License](LICENSE). FilaMan, FilaScan,
 Bambu Lab and related product names remain the property of their respective
 owners. This community plugin is not affiliated with or endorsed by Bambu Lab.

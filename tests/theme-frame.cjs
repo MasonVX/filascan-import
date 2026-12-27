@@ -113,12 +113,16 @@ const fonts = [400,500,600,700].map(w =>
     await frame.locator('#save').click();
     await frame.getByText('Selection saved.').waitFor();
     assert.deepEqual(saved,{allowed_device_ids:[1]});
+    await frame.getByRole('heading', {name:'Spool Scanner',exact:true}).waitFor();
+    assert.equal(await frame.title(),'Spool Scanner · FilaMan');
     await frame.getByRole('heading', {name:'Data cleanup'}).waitFor();
     assert.equal(await frame.locator('[data-lang]').count(),0);
     profileLanguage = 'de-DE';
     await page.reload();
     const german = page.frameLocator('#plugin-frame');
     await german.getByText('Autorisierte Geräte').waitFor();
+    await german.getByRole('heading', {name:'Spool Scanner',exact:true}).waitFor();
+    assert.equal(await german.locator('html').evaluate(el=>el.ownerDocument.title),'Spool Scanner · FilaMan');
     await german.getByRole('heading', {name:'Datenbereinigung'}).waitFor();
     await german.getByRole('button', {name:'Importe prüfen'}).click();
     await german.getByText('Davon Profile mit Importmerkmalen 0', {exact:false}).waitFor();
@@ -133,7 +137,7 @@ const fonts = [400,500,600,700].map(w =>
     assert(await apply.isDisabled());
     const downloadReady = page.waitForEvent('download');
     await german.getByRole('button', {name:'Vorschau mit Originalwerten sichern'}).click();
-    await downloadReady;
+    assert.match((await downloadReady).suggestedFilename(),/^spool-scanner-\d+\.json$/);
     await apply.click();
     const dialog = german.getByRole('dialog', {name:'Korrekturen übernehmen?'});
     await dialog.getByText('Ausgewählte Änderungen: 1').waitFor();

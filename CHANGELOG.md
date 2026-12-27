@@ -2,6 +2,12 @@
 
 All notable changes to this project are documented in this file.
 
+## [1.0.1]
+
+- Rename the plugin to **Spool Scanner** in FilaMan and in the documentation.
+- Preserve the plugin key, device compatibility, settings and API routes so
+  existing installations can upgrade in place.
+
 ## [1.0.0]
 
 - First stable release of the current FilaScan integration, including Bambu

@@ -12,7 +12,7 @@ from .cleanup import CleanupSelection, apply_selection, review
 from .state import load_allowed_device_ids, save_allowed_device_ids
 
 
-admin_router = APIRouter(prefix="/filascan-import", tags=["FilaScan Import Admin"])
+admin_router = APIRouter(prefix="/filascan-import", tags=["Spool Scanner Admin"])
 
 
 class AllowlistUpdate(BaseModel):

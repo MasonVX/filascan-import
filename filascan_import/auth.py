@@ -63,7 +63,7 @@ async def require_authorized_filascan_device(
             status_code=status.HTTP_403_FORBIDDEN,
             detail={
                 "code": "filascan_device_not_allowed",
-                "message": "This device is not authorized for FilaScan imports",
+                "message": "This device is not authorized for Spool Scanner imports",
             },
         )
     return device
