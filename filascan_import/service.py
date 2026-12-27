@@ -610,7 +610,7 @@ async def _resolve_existing(
             event_at=datetime.now(timezone.utc),
             principal=_device_principal(device),
             source="filascan",
-            note=f"Restored by FilaScan device {device.name}",
+            note=f"Restored by Spool Scanner device {device.name}",
         )
         changed = True
 
@@ -783,7 +783,7 @@ async def move_spool_location(
         event_at=datetime.now(timezone.utc),
         principal=_device_principal(device),
         source="filascan",
-        note=f"Located by FilaScan device {device.name}",
+        note=f"Located by Spool Scanner device {device.name}",
     )
     try:
         await event_bus.publish({"event": "spools_changed"})
@@ -817,7 +817,7 @@ async def archive_spool(
         event_at=datetime.now(timezone.utc),
         principal=_device_principal(device),
         source="filascan",
-        note=f"Archived by FilaScan device {device.name}",
+        note=f"Archived by Spool Scanner device {device.name}",
     )
     try:
         await event_bus.publish({"event": "spools_changed"})
@@ -1112,7 +1112,7 @@ async def _resolve_openprinttag_existing(
             event_at=datetime.now(timezone.utc),
             principal=_device_principal(device),
             source="filascan",
-            note=f"Restored by FilaScan device {device.name}",
+            note=f"Restored by Spool Scanner device {device.name}",
         )
         changed = True
     return _openprinttag_response(

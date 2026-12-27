@@ -1,7 +1,7 @@
 [project]
 name = "filascan-import"
-version = "1.0.0"
-description = "FilaMan integration plugin for importing decoded FilaScan spool data"
+version = "1.0.1"
+description = "Spool Scanner integration for importing NFC spool data into FilaMan"
 readme = "README.md"
 requires-python = ">=3.11"
 dependencies = []

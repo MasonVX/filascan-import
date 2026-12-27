@@ -1,9 +1,9 @@
 {
   "icon": "icon.svg",
   "plugin_key": "filascan_import",
-  "name": "FilaScan Spool Import",
-  "version": "1.0.0",
-  "description": "Imports decoded filament spool data received from authorized FilaScan devices.",
+  "name": "Spool Scanner",
+  "version": "1.0.1",
+  "description": "Imports Bambu and OpenPrintTag spools from authorized NFC scanners into FilaMan.",
   "author": "MasonVX",
   "license": "MIT",
   "homepage": "https://github.com/MasonVX/filascan-import",

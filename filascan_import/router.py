@@ -57,7 +57,7 @@ from .service import (
 
 
 logger = logging.getLogger(__name__)
-router = APIRouter(prefix="/devices/filascan", tags=["FilaScan Spool Import"])
+router = APIRouter(prefix="/devices/filascan", tags=["Spool Scanner"])
 
 
 def _validate_spool_type(spool_type: str | None) -> None:

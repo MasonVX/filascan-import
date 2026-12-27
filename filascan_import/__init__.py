@@ -1,3 +1,3 @@
-"""FilaScan spool import integration for FilaMan."""
+"""Spool Scanner integration for FilaMan."""
 
-__version__ = "1.0.0"
+__version__ = "1.0.1"

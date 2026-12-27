@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width,initial-scale=1">
-  <title>FilaScan Spool Import · FilaMan</title>
+  <title>Spool Scanner · FilaMan</title>
   <link rel="stylesheet" href="/plugin-fonts.css">
   <style>
     /* FilaMan tokens and standalone defaults. */
@@ -84,12 +84,12 @@
   </nav>
   <div class="page">
       <p class="eyebrow" data-i18n="integrationPlugin">Integration plugin</p>
-      <h1 data-i18n="pageTitle">FilaScan Spool Import</h1>
+      <h1 data-i18n="pageTitle">Spool Scanner</h1>
       <p class="lead" data-i18n="intro">Explicitly select the registered devices allowed to send decoded spool data to FilaMan. A valid token from another device is not sufficient.</p>
       <div class="grid">
         <section class="card">
           <h2 data-i18n="authorizedDevices">Authorized devices</h2>
-          <p data-i18n="deviceHint">Only active devices selected here may use the FilaScan import, location, archive and native RFID tag endpoints.</p>
+          <p data-i18n="deviceHint">Only active devices selected here may use the Spool Scanner import, location, archive and native RFID tag endpoints.</p>
           <div id="devices"><p data-i18n="loadingDevices">Loading devices…</p></div>
           <div class="actions"><button class="btn" id="save" type="button" disabled data-i18n="saveSelection">Save selection</button><span id="message" aria-live="polite"></span></div>
         </section>
@@ -131,10 +131,10 @@
 (() => {
   const messages = {
     en: {
-      appSubtitle:'Filament management', managePlugins:'Manage plugins', integrationPlugin:'Integration plugin', pageTitle:'FilaScan Spool Import', intro:'Explicitly select the registered devices allowed to send decoded spool data to FilaMan. A valid token from another device is not sufficient.', authorizedDevices:'Authorized devices', deviceHint:'Only active devices selected here may use the FilaScan import, location, archive and native RFID tag endpoints.', loadingDevices:'Loading devices…', saveSelection:'Save selection', identity:'Spool identity', identityHint:'Inventory imports use the canonical Bambu Tray UID. Native RFID tag binding is available only through the allow-listed device API.', locationSelection:'Location selection for new spools', locationManagement:'Location management for existing spools', archiveSupport:'Idempotent spool archiving and restoration', noDevices:'No devices are registered in FilaMan yet.', registered:'registered', inactive:'inactive', deviceId:'Device ID', unknownError:'Unknown error', loadFailed:'The configuration could not be loaded.', saving:'Saving…', saved:'Selection saved.', invalidDeviceId:'Device IDs must be positive.', invalidAllowlist:'One or more devices are unknown or inactive.'
+      appSubtitle:'Filament management', managePlugins:'Manage plugins', integrationPlugin:'Integration plugin', pageTitle:'Spool Scanner', intro:'Explicitly select the registered devices allowed to send decoded spool data to FilaMan. A valid token from another device is not sufficient.', authorizedDevices:'Authorized devices', deviceHint:'Only active devices selected here may use the Spool Scanner import, location, archive and native RFID tag endpoints.', loadingDevices:'Loading devices…', saveSelection:'Save selection', identity:'Spool identity', identityHint:'Inventory imports use the canonical Bambu Tray UID. Native RFID tag binding is available only through the allow-listed device API.', locationSelection:'Location selection for new spools', locationManagement:'Location management for existing spools', archiveSupport:'Idempotent spool archiving and restoration', noDevices:'No devices are registered in FilaMan yet.', registered:'registered', inactive:'inactive', deviceId:'Device ID', unknownError:'Unknown error', loadFailed:'The configuration could not be loaded.', saving:'Saving…', saved:'Selection saved.', invalidDeviceId:'Device IDs must be positive.', invalidAllowlist:'One or more devices are unknown or inactive.'
     },
     de: {
-      appSubtitle:'Filamentverwaltung', managePlugins:'Plugins verwalten', integrationPlugin:'Integrations-Plugin', pageTitle:'FilaScan-Spulenimport', intro:'Wähle explizit die registrierten Geräte aus, die dekodierte Spulendaten an FilaMan senden dürfen. Ein gültiger Token eines anderen Geräts reicht nicht aus.', authorizedDevices:'Autorisierte Geräte', deviceHint:'Nur hier ausgewählte aktive Geräte dürfen die FilaScan-Endpunkte für Import, Standort, Archivierung und native RFID-Tags verwenden.', loadingDevices:'Geräte werden geladen …', saveSelection:'Auswahl speichern', identity:'Spulenidentität', identityHint:'Inventarimporte verwenden die kanonische Bambu-Tray-UID. Native RFID-Tags können nur über die API für freigegebene Geräte gebunden werden.', locationSelection:'Standortauswahl für neue Spulen', locationManagement:'Standortverwaltung bestehender Spulen', archiveSupport:'Idempotente Archivierung und Wiederherstellung', noDevices:'In FilaMan sind noch keine Geräte registriert.', registered:'registriert', inactive:'inaktiv', deviceId:'Geräte-ID', unknownError:'Unbekannter Fehler', loadFailed:'Die Konfiguration konnte nicht geladen werden.', saving:'Wird gespeichert …', saved:'Auswahl gespeichert.', invalidDeviceId:'Geräte-IDs müssen positiv sein.', invalidAllowlist:'Mindestens ein Gerät ist unbekannt oder inaktiv.'
+      appSubtitle:'Filamentverwaltung', managePlugins:'Plugins verwalten', integrationPlugin:'Integrations-Plugin', pageTitle:'Spool Scanner', intro:'Wähle explizit die registrierten Geräte aus, die dekodierte Spulendaten an FilaMan senden dürfen. Ein gültiger Token eines anderen Geräts reicht nicht aus.', authorizedDevices:'Autorisierte Geräte', deviceHint:'Nur hier ausgewählte aktive Geräte dürfen die FilaScan-Endpunkte für Import, Standort, Archivierung und native RFID-Tags verwenden.', loadingDevices:'Geräte werden geladen …', saveSelection:'Auswahl speichern', identity:'Spulenidentität', identityHint:'Inventarimporte verwenden die kanonische Bambu-Tray-UID. Native RFID-Tags können nur über die API für freigegebene Geräte gebunden werden.', locationSelection:'Standortauswahl für neue Spulen', locationManagement:'Standortverwaltung bestehender Spulen', archiveSupport:'Idempotente Archivierung und Wiederherstellung', noDevices:'In FilaMan sind noch keine Geräte registriert.', registered:'registriert', inactive:'inaktiv', deviceId:'Geräte-ID', unknownError:'Unbekannter Fehler', loadFailed:'Die Konfiguration konnte nicht geladen werden.', saving:'Wird gespeichert …', saved:'Auswahl gespeichert.', invalidDeviceId:'Geräte-IDs müssen positiv sein.', invalidAllowlist:'Mindestens ein Gerät ist unbekannt oder inaktiv.'
     }
   };
   // Only copy the design tokens used by this page. The host may load its
@@ -312,7 +312,7 @@
   backup.onclick=()=>{
     const link=document.createElement('a');
     link.href=URL.createObjectURL(new Blob([JSON.stringify(preview,null,2)],{type:'application/json'}));
-    link.download='filascan-'+Date.now()+'.json'; link.click();
+    link.download='spool-scanner-'+Date.now()+'.json'; link.click();
     setTimeout(()=>URL.revokeObjectURL(link.href),30000);
     backedUp=true; cleanupButtons();
   };
