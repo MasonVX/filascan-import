@@ -2,7 +2,7 @@
 
 All notable changes to this project are documented in this file.
 
-## Spool Scanner 1.0.0 (unreleased)
+## Spool Scanner 1.0.0
 
 - Breaking: move all 15 scanner device routes to
   `/api/v1/devices/spool-scanner/` without aliases. Update the scanner
@@ -10,6 +10,8 @@ All notable changes to this project are documented in this file.
 - Change the plugin key and status identifier to `spool_scanner_plugin`.
   Remove the old plugin before installation and authorize registered scanners
   again. Device tokens and admin API routes remain unchanged.
+- Link to the firmware repository and document device registration with the
+  scanner's one-time code and optional automatic label printing.
 
 ## FilaScan Import history
 

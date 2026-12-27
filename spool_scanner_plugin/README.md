@@ -1,7 +1,7 @@
 # Spool Scanner 1.0.0 for FilaMan
 
 The FilaMan companion plugin for the
-[Spool Scanner firmware](https://github.com/MasonVX/FilaScan). It imports
+[Spool Scanner firmware](https://github.com/MasonVX/spool-scanner-firmware). It imports
 decoded Bambu and OpenPrintTag spools from devices running that firmware,
 and supports moving and archiving spools and managing native FilaMan RFID
 tags. It is not a generic NFC reader integration.
@@ -9,7 +9,7 @@ tags. It is not a generic NFC reader integration.
 ## Requirements and installation
 
 Requires FilaMan **3.14.0 or newer** and
-[Spool Scanner firmware 1.0.1](https://github.com/MasonVX/FilaScan/releases/tag/filascan-v1.0.1)
+[Spool Scanner firmware 1.0.1](https://github.com/MasonVX/spool-scanner-firmware/releases/tag/filascan-v1.0.1)
 or a compatible later version. Firmware and plugin must both use
 `/api/v1/devices/spool-scanner/`. The old `/api/v1/devices/filascan/` routes
 are not available. Update both components together.
@@ -21,16 +21,28 @@ are not available. Update both components together.
 2. Upload `spool-scanner-plugin-1.0.0.zip` under **Admin → Plugins → Upload ZIP**.
    The ZIP contains the `spool_scanner_plugin/` directory. Enable the plugin
    if needed and restart FilaMan when prompted.
-3. Open **Spool Scanner** at `/plugin-page/spool_scanner_plugin`. Select the
-   active, registered scanner under **Authorized devices** and save.
-4. Configure the FilaMan URL and matching Device token on the scanner if
-   needed. Existing registrations and tokens can be reused.
+3. If the scanner is not registered, add a device under **Admin → Devices**.
+   In the scanner's web interface, enter the FilaMan URL and the six-character
+   registration code under **FilaMan integration**, then click **Register
+   device**. Existing registrations can be reused.
+4. On the scanner, turn on **Enable FilaMan integration** and save. In
+   FilaMan, open **Spool Scanner → Authorized devices**, select the scanner
+   and save.
 
 FilaMan treats the new key `spool_scanner_plugin` as a separate installation.
 The old allow-list is not copied. Installation does not migrate or rewrite
 inventory records. For a rollback, remove the new plugin without deleting
 data, restart FilaMan, and restore the previous plugin ZIP and the matching
 firmware together.
+
+## Optional automatic label printing
+
+With [Label Printer](https://github.com/MasonVX/filaman-label-printer) 0.4.0
+or later, grant the scanner print access and `spools:read` and share the
+desired template in FilaMan. Swipe up on the handheld scanner and open
+**Label printer**. Select a template and enable **On creation** (off by default).
+Only the first confirmed online creation of a spool triggers a print.
+Rescans, moves and offline synchronization do not.
 
 ## Appearance and language
 
