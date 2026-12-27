@@ -12,7 +12,7 @@ granting general-purpose inventory permissions.
 Previously named **FilaScan Spool Import**. Existing users can upgrade in
 place: the plugin key, configuration and API routes are unchanged.
 
-[Stable download](https://github.com/MasonVX/spool-scanner-plugin/releases/latest)
+[Downloads and release notes](https://github.com/MasonVX/spool-scanner-plugin/releases)
 
 With 0.5.0 and compatible firmware, enabling Auto-assignment on the FilaMan device
 advertises `auto_assign` in the status response. After an online scan the device
