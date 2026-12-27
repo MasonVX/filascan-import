@@ -71,26 +71,32 @@ const fonts = [400,500,600,700].map(w =>
       await frame.waitForFunction(t=>document.documentElement.dataset.theme===t,theme);
       const actual = await frame.evaluate(() => {
         const color = (selector,prop='backgroundColor')=>getComputedStyle(document.querySelector(selector))[prop];
-        return [color('body'),color('.card'),color('body','color'),color('.btn'),color('.language-switch')];
+        return [color('body'),color('.card'),color('body','color'),color('#save'),color('.language-switch')];
       });
       assert.deepEqual(actual,expected,theme);
       assert(await frame.locator('[data-device-id="1"]').isChecked());
     }
     // Stylesheet loaded after mounting, with no change to the host theme.
-    const lateStyles = page.addStyleTag({url:'/late-theme.css'});
+    const accent = () => frame.locator('#save').evaluate(el=>getComputedStyle(el).backgroundColor);
+    const initialAccent = await accent();
+    await page.evaluate(() => {
+      const link = document.createElement('link');
+      link.rel = 'stylesheet';
+      link.href = '/late-theme.css';
+      document.head.append(link);
+    });
     try {
-      await page.locator('link[href="/late-theme.css"]').waitFor({state:'attached'});
-      assert.equal(await frame.locator('.btn').evaluate(el=>getComputedStyle(el).backgroundColor),'rgb(115, 209, 255)');
+      assert.equal(await accent(),initialAccent);
     } finally { releaseLateStyles(); }
-    await lateStyles;
-    await frame.waitForFunction(()=>getComputedStyle(document.querySelector('.btn')).backgroundColor==='rgb(34, 102, 136)');
+    await frame.waitForFunction(()=>getComputedStyle(document.querySelector('#save')).backgroundColor==='rgb(34, 102, 136)');
     await page.evaluate(()=>document.documentElement.style.setProperty('--accent','#ad39ef'));
-    await frame.waitForFunction(()=>getComputedStyle(document.querySelector('.btn')).backgroundColor==='rgb(173, 57, 239)');
+    await frame.waitForFunction(()=>getComputedStyle(document.querySelector('#save')).backgroundColor==='rgb(173, 57, 239)');
     await frame.locator('#save').click();
     await frame.getByText('Selection saved.').waitFor();
     assert.deepEqual(saved,{allowed_device_ids:[1]});
     await frame.locator('[data-lang="de"]').click();
     await frame.getByText('Autorisierte Geräte').waitFor();
+    await frame.getByRole('heading', {name:'Datenbereinigung'}).waitFor();
     await page.setViewportSize({width:360,height:720});
     assert(await frame.evaluate(()=>document.documentElement.scrollWidth <= innerWidth));
     standalone = true;
