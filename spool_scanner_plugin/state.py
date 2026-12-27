@@ -8,7 +8,7 @@ from app.core.config import DATA_DIR
 
 
 STATE_DIR = DATA_DIR / "plugin_state"
-STATE_FILE = STATE_DIR / "filascan_import.json"
+STATE_FILE = STATE_DIR / "spool_scanner_plugin.json"
 
 
 def load_allowed_device_ids() -> set[int]:

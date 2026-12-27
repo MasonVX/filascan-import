@@ -44,7 +44,7 @@ jobs:
       - name: Upload test artifact
         uses: actions/upload-artifact@v4
         with:
-          name: filascan-import-test-build
+          name: spool-scanner-plugin-test-build
           path: |
             dist/*.zip
             dist/*.sha256

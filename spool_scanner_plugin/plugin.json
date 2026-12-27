@@ -1,14 +1,14 @@
 {
   "icon": "icon.svg",
-  "plugin_key": "filascan_import",
+  "plugin_key": "spool_scanner_plugin",
   "name": "Spool Scanner",
-  "version": "2.0.0",
+  "version": "1.0.0",
   "description": "Imports Bambu and OpenPrintTag spools from authorized NFC scanners into FilaMan.",
   "author": "MasonVX",
   "license": "MIT",
   "homepage": "https://github.com/MasonVX/spool-scanner-plugin",
   "plugin_type": "integration",
-  "page_url": "/plugin-page/filascan-import",
+  "page_url": "/plugin-page/spool_scanner_plugin",
   "show_in_nav": true,
   "dependencies": [],
   "capabilities": {

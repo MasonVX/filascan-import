@@ -38,11 +38,11 @@ from app.models import (
 )
 from app.services.plugin_service import PluginInstallService
 
-from filascan_import import admin as admin_module
-from filascan_import import cleanup as cleanup_module
-from filascan_import import service as service_module
-from filascan_import import state as state_module
-from filascan_import.router import router
+from spool_scanner_plugin import admin as admin_module
+from spool_scanner_plugin import cleanup as cleanup_module
+from spool_scanner_plugin import service as service_module
+from spool_scanner_plugin import state as state_module
+from spool_scanner_plugin.router import router
 
 
 TRAY_UUID = "5332FC68F1A34865838C48D43615E74B"
@@ -287,7 +287,7 @@ class FilaScanPluginTests(unittest.IsolatedAsyncioTestCase):
         state_dir = Path(self.temporary.name) / "plugin_state"
         self.state_patchers = [
             patch.object(state_module, "STATE_DIR", state_dir),
-            patch.object(state_module, "STATE_FILE", state_dir / "filascan_import.json"),
+            patch.object(state_module, "STATE_FILE", state_dir / "spool_scanner_plugin.json"),
         ]
         for patcher in self.state_patchers:
             patcher.start()
@@ -430,8 +430,8 @@ class FilaScanPluginTests(unittest.IsolatedAsyncioTestCase):
             response.json(),
             {
                 "status": "ready",
-                "plugin": "filascan_import",
-                "version": "2.0.0",
+                "plugin": "spool_scanner_plugin",
+                "version": "1.0.0",
                 "device_id": 1,
                 "bambu_import": True,
                 "openprinttag_import": True,
@@ -2160,7 +2160,7 @@ class FilaScanPluginTests(unittest.IsolatedAsyncioTestCase):
                         key="bambu_tray_uuid",
                         label="Bambu Tray UUID",
                         field_type="text",
-                        source="filascan_import",
+                        source="spool_scanner_plugin",
                     ),
                     SystemExtraField(
                         target_type="filament",
@@ -2193,7 +2193,7 @@ class FilaScanPluginTests(unittest.IsolatedAsyncioTestCase):
             {
                 ("filament", "article_number", "bambulab"),
                 *{
-                    (target_type, key, "filascan_import")
+                    (target_type, key, "spool_scanner_plugin")
                     for target_type, key, _label, _field_type, _config
                     in service_module.EXTRA_FIELD_DEFINITIONS
                     if (target_type, key) != ("filament", "article_number")
@@ -2642,7 +2642,7 @@ class FilaScanPluginTests(unittest.IsolatedAsyncioTestCase):
             response = await self.import_request(
                 spool_payload(tag_uid=physical_uid)
             )
-            logging.getLogger("filascan_import").info("validation completed")
+            logging.getLogger("spool_scanner_plugin").info("validation completed")
         self.assertEqual(response.status_code, 422)
         self.assertNotIn(physical_uid, "\n".join(captured.output))
 
@@ -2656,16 +2656,19 @@ class FilaScanPluginTests(unittest.IsolatedAsyncioTestCase):
 
 class PluginPackageTests(unittest.TestCase):
     def test_manifest_registers_visible_configuration_page(self):
-        plugin_dir = Path(__file__).resolve().parents[1] / "filascan_import"
+        plugin_dir = Path(__file__).resolve().parents[1] / "spool_scanner_plugin"
         manifest = json.loads((plugin_dir / "plugin.json").read_text())
-        self.assertEqual(manifest["plugin_key"], "filascan_import")
+        self.assertEqual(manifest["plugin_key"], "spool_scanner_plugin")
+        self.assertEqual(plugin_dir.name, manifest["plugin_key"])
+        self.assertEqual(service_module.PLUGIN_KEY, manifest["plugin_key"])
+        self.assertEqual(state_module.STATE_FILE.stem, manifest["plugin_key"])
         self.assertEqual(manifest["name"], "Spool Scanner")
-        self.assertEqual(manifest["version"], "2.0.0")
+        self.assertEqual(manifest["version"], "1.0.0")
         self.assertEqual(
             manifest["homepage"], "https://github.com/MasonVX/spool-scanner-plugin"
         )
         self.assertEqual(manifest["license"], "MIT")
-        self.assertEqual(manifest["page_url"], "/plugin-page/filascan-import")
+        self.assertEqual(manifest["page_url"], "/plugin-page/spool_scanner_plugin")
         self.assertTrue(manifest["show_in_nav"])
         self.assertTrue(manifest["capabilities"]["location_selection"])
         self.assertTrue(manifest["capabilities"]["location_management"])
@@ -2674,7 +2677,7 @@ class PluginPackageTests(unittest.TestCase):
         self.assertTrue((plugin_dir / "page.html").is_file())
 
     def test_configuration_page_uses_standalone_layout_and_user_language(self):
-        plugin_dir = Path(__file__).resolve().parents[1] / "filascan_import"
+        plugin_dir = Path(__file__).resolve().parents[1] / "spool_scanner_plugin"
         page = (plugin_dir / "page.html").read_text()
 
         self.assertIn('class="page-shell"', page)
@@ -2700,7 +2703,7 @@ class PluginPackageTests(unittest.TestCase):
         self.assertIn("'--font-sans'", page)
 
     def test_public_and_admin_routes_are_exported(self):
-        from filascan_import import router as router_module
+        from spool_scanner_plugin import router as router_module
 
         public_paths = {route.path for route in router_module.router.routes}
         admin_paths = {route.path for route in router_module.admin_router.routes}
@@ -2732,7 +2735,7 @@ class PluginPackageTests(unittest.TestCase):
                 text=True,
             )
 
-            archive_path = output_dir / "filascan-import-2.0.0.zip"
+            archive_path = output_dir / "spool-scanner-plugin-1.0.0.zip"
             checksum_path = archive_path.with_suffix(".zip.sha256")
             self.assertTrue(archive_path.is_file())
             self.assertTrue(checksum_path.is_file())
@@ -2747,10 +2750,10 @@ class PluginPackageTests(unittest.TestCase):
                 self.assertIsNone(archive.testzip())
             self.assertTrue(names)
             self.assertTrue(
-                all(name.startswith("filascan_import/") for name in names)
+                all(name.startswith("spool_scanner_plugin/") for name in names)
             )
-            self.assertIn("filascan_import/plugin.json", names)
-            self.assertIn("filascan_import/LICENSE", names)
+            self.assertIn("spool_scanner_plugin/plugin.json", names)
+            self.assertIn("spool_scanner_plugin/LICENSE", names)
             self.assertFalse(any("__pycache__" in name for name in names))
 
             installer = PluginInstallService(db=None)

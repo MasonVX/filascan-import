@@ -18,7 +18,7 @@ except ModuleNotFoundError:  # pragma: no cover - Python 3.11+ is required.
 
 
 ROOT = Path(__file__).resolve().parents[1]
-PLUGIN_DIR = ROOT / "filascan_import"
+PLUGIN_DIR = ROOT / "spool_scanner_plugin"
 VERSION_PATTERN = re.compile(r"^\d+\.\d+\.\d+$")
 EXCLUDED_PARTS = {"__pycache__", ".pytest_cache"}
 
@@ -32,9 +32,9 @@ def read_version() -> str:
     version = str(manifest.get("version", ""))
     if not VERSION_PATTERN.fullmatch(version):
         fail(f"invalid manifest version {version!r}")
-    if manifest.get("plugin_key") != "filascan_import":
-        fail("plugin_key must be filascan_import")
-    if manifest.get("page_url") != "/plugin-page/filascan-import":
+    if manifest.get("plugin_key") != "spool_scanner_plugin":
+        fail("plugin_key must be spool_scanner_plugin")
+    if manifest.get("page_url") != "/plugin-page/spool_scanner_plugin":
         fail("unexpected page_url")
     if manifest.get("show_in_nav") is not True:
         fail("show_in_nav must be true")
@@ -91,22 +91,22 @@ def write_entry(archive: zipfile.ZipFile, name: str, data: bytes) -> None:
 def build(output_dir: Path) -> tuple[Path, Path]:
     version = read_version()
     output_dir.mkdir(parents=True, exist_ok=True)
-    archive_path = output_dir / f"filascan-import-{version}.zip"
+    archive_path = output_dir / f"spool-scanner-plugin-{version}.zip"
     checksum_path = archive_path.with_suffix(".zip.sha256")
 
     with zipfile.ZipFile(archive_path, "w") as archive:
         for path in plugin_files():
             relative = path.relative_to(ROOT).as_posix()
             write_entry(archive, relative, path.read_bytes())
-        write_entry(archive, "filascan_import/LICENSE", (ROOT / "LICENSE").read_bytes())
+        write_entry(archive, "spool_scanner_plugin/LICENSE", (ROOT / "LICENSE").read_bytes())
 
     with zipfile.ZipFile(archive_path) as archive:
         names = archive.namelist()
-        if not names or any(not name.startswith("filascan_import/") for name in names):
-            fail("archive must contain only the top-level filascan_import directory")
-        if "filascan_import/plugin.json" not in names:
+        if not names or any(not name.startswith("spool_scanner_plugin/") for name in names):
+            fail("archive must contain only the top-level spool_scanner_plugin directory")
+        if "spool_scanner_plugin/plugin.json" not in names:
             fail("archive does not contain plugin.json")
-        if "filascan_import/LICENSE" not in names:
+        if "spool_scanner_plugin/LICENSE" not in names:
             fail("archive does not contain the license")
         bad = archive.testzip()
         if bad:

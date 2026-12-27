@@ -44,7 +44,7 @@ from .schemas import (
 
 
 logger = logging.getLogger(__name__)
-PLUGIN_KEY = "filascan_import"
+PLUGIN_KEY = "spool_scanner_plugin"
 BAMBU_EXTERNAL_ID_PREFIX = "bambulab:"
 OPENPRINTTAG_EXTERNAL_ID_PREFIX = "openprinttag:"
 ARTICLE_NUMBER_FIELD = "article_number"

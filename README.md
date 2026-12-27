@@ -11,8 +11,8 @@ granting general-purpose inventory permissions.
 
 **Breaking change:** Update the scanner firmware and plugin together.
 All device routes now use `/api/v1/devices/spool-scanner/`. Older scanner
-firmware cannot access the plugin. The plugin key, device registrations
-and configuration stay unchanged.
+firmware cannot access the plugin. The new plugin key is `spool_scanner_plugin`.
+FilaMan treats this as a separate installation. See [Installation](#installation).
 
 [Downloads and release notes](https://github.com/MasonVX/spool-scanner-plugin/releases)
 
@@ -306,10 +306,17 @@ canonical `article_number`.
 
 ## Installation
 
-Download `filascan-import-<version>.zip` from the
+**Switching from FilaScan Import:** Note the scanners you authorized, remove
+the old `filascan_import` plugin without deleting its data, and restart
+FilaMan before installing Spool Scanner 1.0.0.
+The two plugins share admin routes and must not run together. Keep the
+existing device registrations and tokens. Authorize the scanners again
+in the new plugin. It does not read the previous allow-list.
+
+Download `spool-scanner-plugin-<version>.zip` from the
 [GitHub Releases page](https://github.com/MasonVX/spool-scanner-plugin/releases) and
 upload it in FilaMan under **System → Plugins**. The ZIP contains the required
-top-level `filascan_import/` directory. Installed integration routers are
+top-level `spool_scanner_plugin/` directory. Installed integration routers are
 mounted under `/api/v1` by FilaMan.
 
 After installation:
@@ -321,7 +328,7 @@ After installation:
 
 ## Compatibility and independence
 
-Version 2.0.0 requires FilaMan 3.14.0 or newer and scanner firmware containing
+Version 1.0.0 requires FilaMan 3.14.0 or newer and scanner firmware containing
 the new `/api/v1/devices/spool-scanner/` routes (firmware commit `3cae8f8` or
 a compatible successor). There is no alias for `/api/v1/devices/filascan/`.
 Firmware using the old routes needs the previous plugin (1.0.1). Keep a copy
@@ -371,7 +378,7 @@ python3 scripts/build_release.py
 ```
 
 Artifacts are written to `dist/`. Pushing a tag named
-`filascan-import-v<version>` runs the complete test suite and publishes the ZIP
+`spool-scanner-plugin-v<version>` runs the complete test suite and publishes the ZIP
 and checksum as a GitHub release. See [RELEASE.md](RELEASE.md) for the maintainer
 checklist and [CHANGELOG.md](CHANGELOG.md) for release notes.
 

@@ -37,8 +37,8 @@ const fonts = [400,500,600,700].map(w =>
         '<html data-theme="dark"><style>'+tokens.join('\n')+
         'body{margin:0}iframe{display:block;width:100%;height:100vh;border:0}</style>'+
         '<script>localStorage.setItem("theme","light")</script>'+
-        '<iframe id="plugin-frame" sandbox="allow-same-origin allow-scripts allow-forms allow-popups allow-downloads allow-popups-to-escape-sandbox" src="http://test.local/plugin-page/filascan-import"></iframe>'});
-      if (p === '/plugin-page/filascan-import') return route.fulfill({path:'filascan_import/page.html',contentType:'text/html'});
+        '<iframe id="plugin-frame" sandbox="allow-same-origin allow-scripts allow-forms allow-popups allow-downloads allow-popups-to-escape-sandbox" src="http://test.local/plugin-page/spool_scanner_plugin"></iframe>'});
+      if (p === '/plugin-page/spool_scanner_plugin') return route.fulfill({path:'spool_scanner_plugin/page.html',contentType:'text/html'});
       if (p === '/plugin-fonts.css') return standalone ? route.fulfill({status:404}) :
         route.fulfill({body:fonts,contentType:'text/css'});
       if (p === '/late-theme.css') return lateStylesReady.then(() => route.fulfill({
@@ -159,7 +159,7 @@ const fonts = [400,500,600,700].map(w =>
     assert(await german.getByRole('button', {name:'Apply selection'}).isDisabled());
     assert.deepEqual(cleanupRequests,['GET','POST','GET','GET']);
     standalone = true;
-    await page.goto('http://test.local/plugin-page/filascan-import');
+    await page.goto('http://test.local/plugin-page/spool_scanner_plugin');
     await page.locator('[data-device-id="1"]').waitFor();
     assert.deepEqual(await page.evaluate(()=>[
       document.documentElement.dataset.theme,getComputedStyle(document.body).backgroundColor,document.fonts.size

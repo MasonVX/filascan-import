@@ -2,21 +2,24 @@
 
 All notable changes to this project are documented in this file.
 
-## [2.0.0] (unreleased)
+## Spool Scanner 1.0.0 (unreleased)
 
 - Breaking: move all 15 scanner device routes to
   `/api/v1/devices/spool-scanner/` without aliases. Update the scanner
   firmware and the plugin together.
-- Keep the plugin key, admin routes, device authentication, request and
-  response schemas, and stored settings unchanged.
+- Change the plugin key and status identifier to `spool_scanner_plugin`.
+  Remove the old plugin before installation and authorize registered scanners
+  again. Device tokens and admin API routes remain unchanged.
 
-## [1.0.1]
+## FilaScan Import history
+
+### [1.0.1]
 
 - Rename the plugin to **Spool Scanner** in FilaMan and in the documentation.
 - Preserve the plugin key, device compatibility, settings and API routes so
   existing installations can upgrade in place.
 
-## [1.0.0]
+### [1.0.0]
 
 - First stable release of the current FilaScan integration, including Bambu
   and OpenPrintTag import review, native FilaMan themes and profile language,
@@ -25,56 +28,56 @@ All notable changes to this project are documented in this file.
 - Keep the inventory and firmware behavior of 0.7.3. No migration runs on
   upgrade.
 
-## [0.7.3]
+### [0.7.3]
 
 - Allow individually confirmed fixes to exact legacy dimensions on unlinked,
   unprotected profiles and their spools, even without import markers.
 - Use the signed-in FilaMan user's language without a separate switch.
   Show the cleanup confirmation in the embedded page.
 
-## [0.7.2] (local test build)
+### [0.7.2] (local test build)
 
 - Flag known legacy diameter and width values without requiring FilaScan
   import markers and show unusually narrow Bambu spools for manual review.
 - List all linked spools on profile findings. Inventory-only findings cannot
   be applied as corrections.
 
-## [0.7.1]
+### [0.7.1]
 
 - Match FilaMan's Brand, Light and Dark themes and shared plugin fonts in the
   embedded page, with live updates and a fallback for standalone use.
 
-## [0.7.0]
+### [0.7.0]
 
 - Review uncertain Bambu and OpenPrintTag matches before adding a spool. Choose a suggestion, search the catalog or confirm a new filament.
 - Preserve translucent colors and validate scanned measurements.
 - Review older Bambu measurement errors in Data cleanup. Corrections require explicit selection.
 
-## [0.6.0]
+### [0.6.0]
 
 - Release a verified location sticker while keeping the location and its spools.
 
-## [0.5.0]
+### [0.5.0]
 
 - Arm automatic printer slot assignment from an authorized FilaScan scan using
   the device's existing switch and timeout, without a scale measurement.
 
-## [0.4.2]
+### [0.4.2]
 
 - Release one verified FilaScan sticker from an active or archived spool.
   Preserve the second UID, external ID, spool status and history.
 
-## [0.4.1]
+### [0.4.1]
 
 - Support explicitly confirmed sticker transfers between spools. Recheck
   the previous owner and destination before changing either RFID slot.
 - Keep existing clients on the original add-only behavior.
 
-## [0.4.0]
+### [0.4.0]
 
 - Add idempotent creation of unbound spools and a device-scoped pending web-write check.
 
-## [0.3.0]
+### [0.3.0]
 
 ### Added
 
@@ -91,7 +94,7 @@ All notable changes to this project are documented in this file.
 - Native tag binding never uses FilaMan's generic RFID reassignment helper and
   does not alter spool weights.
 
-## [0.2.1]
+### [0.2.1]
 
 ### Fixed
 
@@ -100,7 +103,7 @@ All notable changes to this project are documented in this file.
 - Rescans fill missing native values without overwriting saved or concurrently
   updated values. Older backends continue to use legacy custom metadata.
 
-## [0.2.0] - 2026-09-12
+### [0.2.0] - 2026-09-12
 
 ### Added
 
@@ -114,7 +117,7 @@ All notable changes to this project are documented in this file.
 
 OpenPrintTag imports do not create additional FilaMan system fields.
 
-## [0.1.13] - 2026-08-30
+### [0.1.13] - 2026-08-30
 
 ### Changed
 
@@ -123,7 +126,7 @@ OpenPrintTag imports do not create additional FilaMan system fields.
 - Kept existing spool custom-field values untouched; no data cleanup migration
   is performed.
 
-## [0.1.12] - 2026-08-30
+### [0.1.12] - 2026-08-30
 
 ### Fixed
 
@@ -132,7 +135,7 @@ OpenPrintTag imports do not create additional FilaMan system fields.
 - Mirrored the authoritative filament article number into new and rescanned
   spools only when the spool field is empty.
 
-## [0.1.11] - 2026-08-30
+### [0.1.11] - 2026-08-30
 
 ### Changed
 
@@ -154,7 +157,7 @@ OpenPrintTag imports do not create additional FilaMan system fields.
 - Legacy `bambu_color_code` and `bambu_product_code` values remain accepted for
   matching existing records.
 
-## [0.1.10] - 2026-08-22
+### [0.1.10] - 2026-08-22
 
 ### Added
 
