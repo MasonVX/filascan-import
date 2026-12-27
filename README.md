@@ -9,7 +9,7 @@ from an authorized FilaScan device. FilaScan only needs its existing Device toke
 the plugin performs the narrowly scoped inventory transaction without granting
 generic manufacturer, color, filament or spool CRUD scopes.
 
-[Preview 0.5.0](https://github.com/MasonVX/filascan-import/releases/tag/filascan-import-v0.5.0) · [Stable download](https://github.com/MasonVX/filascan-import/releases/latest)
+[Stable download](https://github.com/MasonVX/filascan-import/releases/latest)
 
 With 0.5.0 and compatible firmware, enabling Auto-assignment on the FilaMan device
 advertises `auto_assign` in the status response. After an online scan the device
@@ -44,7 +44,7 @@ separate operation after the device confirms the write.
 - Strict device-authorized binding and lookup for native FilaMan RFID tags.
 - Add-only support for FilaMan's two native RFID slots; occupied slots are never replaced.
 - English and German plugin UI using the signed-in FilaMan user's language.
-- Standalone responsive dark-brand page without a duplicated FilaMan sidebar.
+- Responsive plugin page that follows FilaMan's Brand, Light and Dark themes.
 - Preservation of user-maintained weight, location and inventory data during
   repeated scans.
 
@@ -315,6 +315,12 @@ After installation:
 4. Configure the matching FilaMan URL and Device token on FilaScan.
 
 ## Compatibility and independence
+
+Version 1.0.0 requires FilaMan 3.14.0 or newer. For the scanner-side review of
+uncertain matches, use a FilaScan firmware build that supports the import
+review API, such as [0.3.0-beta.18](https://github.com/MasonVX/FilaScan/releases/tag/filascan-v0.3.0-beta.18).
+Older firmware can report a conflict on uncertain imports. The plugin's
+stable release does not change the scanner firmware release channel.
 
 This repository contains only the FilaMan integration plugin. FilaScan firmware
 is maintained separately in [MasonVX/FilaScan](https://github.com/MasonVX/FilaScan).

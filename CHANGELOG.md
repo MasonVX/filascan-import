@@ -2,6 +2,15 @@
 
 All notable changes to this project are documented in this file.
 
+## [1.0.0]
+
+- First stable release of the current FilaScan integration, including Bambu
+  and OpenPrintTag import review, native FilaMan themes and profile language,
+  and opt-in cleanup of known legacy measurements.
+- Set FilaMan 3.14.0 as the supported minimum for this release.
+- Keep the inventory and firmware behavior of 0.7.3. No migration runs on
+  upgrade.
+
 ## [0.7.3]
 
 - Allow individually confirmed fixes to exact legacy dimensions on unlinked,
