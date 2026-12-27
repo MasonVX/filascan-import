@@ -3,7 +3,7 @@ name: Release
 on:
   push:
     tags:
-      - "filascan-import-v*"
+      - "spool-scanner-plugin-v*"
 
 permissions:
   contents: write
@@ -41,8 +41,8 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          VERSION=$(python -c 'import json; print(json.load(open("filascan_import/plugin.json"))["version"])')
-          EXPECTED_TAG="filascan-import-v${VERSION}"
+          VERSION=$(python -c 'import json; print(json.load(open("spool_scanner_plugin/plugin.json"))["version"])')
+          EXPECTED_TAG="spool-scanner-plugin-v${VERSION}"
           test "$GITHUB_REF_NAME" = "$EXPECTED_TAG" || {
             echo "Tag $GITHUB_REF_NAME does not match manifest version $EXPECTED_TAG" >&2
             exit 1
@@ -57,21 +57,15 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          VERSION=$(python -c 'import json; print(json.load(open("filascan_import/plugin.json"))["version"])')
+          VERSION=$(python -c 'import json; print(json.load(open("spool_scanner_plugin/plugin.json"))["version"])')
           release_args=(--generate-notes)
           TITLE="Spool Scanner ${VERSION}"
-          case "$VERSION" in
-            0.3.0|0.4.2|0.5.0|0.6.0|0.7.0|0.7.1|0.7.3)
-              TITLE="FilaScan Import ${VERSION}"
-              release_args=(--prerelease --latest=false --notes-file ".github/releases/$GITHUB_REF_NAME.md")
-              ;;
-            1.0.1)
-              release_args=(--latest --notes-file ".github/releases/$GITHUB_REF_NAME.md")
-              ;;
-          esac
+          if [[ "$VERSION" == "1.0.0" ]]; then
+            release_args=(--latest --notes-file ".github/releases/$GITHUB_REF_NAME.md")
+          fi
           gh release create "$GITHUB_REF_NAME" \
-            "dist/filascan-import-${VERSION}.zip" \
-            "dist/filascan-import-${VERSION}.zip.sha256" \
+            "dist/spool-scanner-plugin-${VERSION}.zip" \
+            "dist/spool-scanner-plugin-${VERSION}.zip.sha256" \
             --title "$TITLE" \
             "${release_args[@]}" \
             --verify-tag

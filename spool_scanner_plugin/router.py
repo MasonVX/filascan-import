@@ -57,7 +57,7 @@ from .service import (
 
 
 logger = logging.getLogger(__name__)
-router = APIRouter(prefix="/devices/filascan", tags=["Spool Scanner"])
+router = APIRouter(prefix="/devices/spool-scanner", tags=["Spool Scanner"])
 
 
 def _validate_spool_type(spool_type: str | None) -> None:
@@ -92,7 +92,7 @@ async def auto_assign(spool_id: int, request: Request, db: DBSession,
 
         return await _proxy_to_primary(
             request, method="POST",
-            path=f"/api/v1/devices/filascan/spools/{spool_id}/auto-assign",
+            path=f"/api/v1/devices/spool-scanner/spools/{spool_id}/auto-assign",
             json_body={},
         )
     return {"armed": await arm_scan(db, spool_id, device.auto_assign_timeout or 60)}

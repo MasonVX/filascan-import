@@ -38,11 +38,11 @@ from app.models import (
 )
 from app.services.plugin_service import PluginInstallService
 
-from filascan_import import admin as admin_module
-from filascan_import import cleanup as cleanup_module
-from filascan_import import service as service_module
-from filascan_import import state as state_module
-from filascan_import.router import router
+from spool_scanner_plugin import admin as admin_module
+from spool_scanner_plugin import cleanup as cleanup_module
+from spool_scanner_plugin import service as service_module
+from spool_scanner_plugin import state as state_module
+from spool_scanner_plugin.router import router
 
 
 TRAY_UUID = "5332FC68F1A34865838C48D43615E74B"
@@ -105,7 +105,7 @@ class FilaScanPluginTests(unittest.IsolatedAsyncioTestCase):
         self.app.include_router(router_spools, prefix="/api/v1")
         self.app.include_router(router_locations, prefix="/api/v1")
         existing = (await self.import_request()).json()
-        url = "/api/v1/devices/filascan/catalog"
+        url = "/api/v1/devices/spool-scanner/catalog"
         denied = await self.client.get(url, headers=self.device_header(2, "scale-secret"))
         self.assertEqual(denied.status_code, 403)
         index = await self.client.get(url, headers=self.device_header())
@@ -144,7 +144,7 @@ class FilaScanPluginTests(unittest.IsolatedAsyncioTestCase):
             "filament_weight_g": 850,
             "request_id": "8bc3b75d-4702-4c46-a9c1-2fc81ec03ebf",
         }
-        url = "/api/v1/devices/filascan/spools"
+        url = "/api/v1/devices/spool-scanner/spools"
         denied = await self.client.post(url, json=payload, headers=self.device_header(2, "scale-secret"))
         self.assertEqual(denied.status_code, 403)
         for invalid in [{"location_id": 999}, {"filament_weight_g": 0}]:
@@ -172,7 +172,7 @@ class FilaScanPluginTests(unittest.IsolatedAsyncioTestCase):
             "request_id": "8bc3b75d-4702-4c46-a9c1-2fc81ec03ebf",
             "chip_uid": "04a1b2c3d4e5f6",
         }
-        url = "/api/v1/devices/filascan/spools"
+        url = "/api/v1/devices/spool-scanner/spools"
         async def create(**changes):
             return await self.client.post(url, json={**payload, **changes}, headers=self.device_header())
 
@@ -213,7 +213,7 @@ class FilaScanPluginTests(unittest.IsolatedAsyncioTestCase):
             "filament_weight_g": 850,
             "request_id": "8bc3b75d-4702-4c46-a9c1-2fc81ec03ebf",
         }
-        url = "/api/v1/devices/filascan/spools"
+        url = "/api/v1/devices/spool-scanner/spools"
         responses = await asyncio.gather(*(
             self.client.post(url, json=payload, headers=self.device_header())
             for _ in range(4)
@@ -245,7 +245,7 @@ class FilaScanPluginTests(unittest.IsolatedAsyncioTestCase):
             call = http.return_value.__aenter__.return_value.post.await_args
             self.assertEqual(str(call.args[0]), "http://192.0.2.10/api/v1/rfid/write")
             self.assertEqual(call.kwargs["json"], {"spool_id": spool_id})
-        pending_url = f"/api/v1/devices/filascan/web-write/{spool_id}"
+        pending_url = f"/api/v1/devices/spool-scanner/web-write/{spool_id}"
         pending = await self.client.get(pending_url, headers=self.device_header())
         self.assertTrue(pending.json()["pending"])
         async with self.sessions() as db:
@@ -265,7 +265,7 @@ class FilaScanPluginTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual((await db.get(Spool, other_id)).rfid_uid, "04112233445566")
 
     async def test_web_write_pending(self):
-        url = "/api/v1/devices/filascan/web-write/66"
+        url = "/api/v1/devices/spool-scanner/web-write/66"
         for seconds, replacement, expected in [(10, None, True), (100, None, False), (10, "rfid_uid", False)]:
             async with self.sessions() as db:
                 device = await db.get(Device, 1)
@@ -287,7 +287,7 @@ class FilaScanPluginTests(unittest.IsolatedAsyncioTestCase):
         state_dir = Path(self.temporary.name) / "plugin_state"
         self.state_patchers = [
             patch.object(state_module, "STATE_DIR", state_dir),
-            patch.object(state_module, "STATE_FILE", state_dir / "filascan_import.json"),
+            patch.object(state_module, "STATE_FILE", state_dir / "spool_scanner_plugin.json"),
         ]
         for patcher in self.state_patchers:
             patcher.start()
@@ -381,7 +381,7 @@ class FilaScanPluginTests(unittest.IsolatedAsyncioTestCase):
         return {"Authorization": f"Device dev.{device_id}.{secret}"}
 
     async def preview(self, payload):
-        return await self.client.post("/api/v1/devices/filascan/match-spool", headers=self.device_header(), json=payload)
+        return await self.client.post("/api/v1/devices/spool-scanner/match-spool", headers=self.device_header(), json=payload)
 
     async def import_request(self, payload=None, spool_type="bambu", headers=None, confirm=True):
         payload = payload or spool_payload()
@@ -391,36 +391,47 @@ class FilaScanPluginTests(unittest.IsolatedAsyncioTestCase):
                 payload = dict(payload, decision=dict(revision=review.json()["revision"], create=True))
         suffix = "" if spool_type is None else f"?type={spool_type}"
         return await self.client.post(
-            f"/api/v1/devices/filascan/import-spool{suffix}",
+            f"/api/v1/devices/spool-scanner/import-spool{suffix}",
             headers=headers or self.device_header(),
             json=payload or spool_payload(),
         )
 
     async def move_request(self, spool_id, location_id, headers=None):
         return await self.client.post(
-            f"/api/v1/devices/filascan/spools/{spool_id}/location",
+            f"/api/v1/devices/spool-scanner/spools/{spool_id}/location",
             headers=headers or self.device_header(),
             json={"location_id": location_id},
         )
 
     async def archive_request(self, spool_id, payload=None, headers=None):
         return await self.client.post(
-            f"/api/v1/devices/filascan/spools/{spool_id}/archive",
+            f"/api/v1/devices/spool-scanner/spools/{spool_id}/archive",
             headers=headers or self.device_header(),
             json={} if payload is None else payload,
         )
 
+    async def test_retired_device_routes_are_not_aliased(self):
+        for route in router.routes:
+            path = route.path.replace("/devices/spool-scanner/", "/devices/filascan/", 1)
+            path = path.replace("{spool_id}", "1")
+            for method in route.methods:
+                with self.subTest(method=method, path=path):
+                    response = await self.client.request(
+                        method, "/api/v1" + path, headers=self.device_header()
+                    )
+                    self.assertEqual(response.status_code, 404)
+
     async def test_authorized_device_status(self):
         response = await self.client.get(
-            "/api/v1/devices/filascan/status", headers=self.device_header()
+            "/api/v1/devices/spool-scanner/status", headers=self.device_header()
         )
         self.assertEqual(response.status_code, 200)
         self.assertEqual(
             response.json(),
             {
                 "status": "ready",
-                "plugin": "filascan_import",
-                "version": "1.0.1",
+                "plugin": "spool_scanner_plugin",
+                "version": "1.0.0",
                 "device_id": 1,
                 "bambu_import": True,
                 "openprinttag_import": True,
@@ -447,7 +458,7 @@ class FilaScanPluginTests(unittest.IsolatedAsyncioTestCase):
             await db.commit()
 
     async def test_auto_assign_device_switch_and_primary_proxy(self):
-        path = "/api/v1/devices/filascan/spools/4/auto-assign"
+        path = "/api/v1/devices/spool-scanner/spools/4/auto-assign"
         headers = self.device_header()
         with patch("app.api.v1.devices._is_primary_worker", return_value=False), patch(
             "app.api.v1.printers._proxy_to_primary", return_value={"armed": True}
@@ -458,7 +469,7 @@ class FilaScanPluginTests(unittest.IsolatedAsyncioTestCase):
             denied = await self.client.post(path, headers=self.device_header(2))
             self.assertIn(denied.status_code, (401, 403))
             proxy.assert_not_awaited()
-            status = await self.client.get("/api/v1/devices/filascan/status", headers=headers)
+            status = await self.client.get("/api/v1/devices/spool-scanner/status", headers=headers)
             self.assertTrue(status.json()["auto_assign"])
             result = await self.client.post(path, headers=headers)
             self.assertEqual(result.json(), {"armed": True})
@@ -469,7 +480,7 @@ class FilaScanPluginTests(unittest.IsolatedAsyncioTestCase):
         from unittest.mock import Mock
 
         spool_id = await self.create_imported_spool()
-        path = f"/api/v1/devices/filascan/spools/{spool_id}/auto-assign"
+        path = f"/api/v1/devices/spool-scanner/spools/{spool_id}/auto-assign"
         await self.enable_auto_assign()
         async with self.sessions() as db:
             spool = await db.get(Spool, spool_id)
@@ -515,7 +526,7 @@ class FilaScanPluginTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(await db.scalar(select(func.count()).select_from(model)), 0)
         decision = dict(revision=review["revision"], create=True)
         for status in (201, 200):
-            result = await self.client.post("/api/v1/devices/filascan/import-reviewed?type=bambu",
+            result = await self.client.post("/api/v1/devices/spool-scanner/import-reviewed?type=bambu",
                 headers=self.device_header(), json=dict(payload, decision=decision))
             self.assertEqual(result.status_code, status, result.text)
         known = (await self.preview(payload)).json()
@@ -612,7 +623,7 @@ class FilaScanPluginTests(unittest.IsolatedAsyncioTestCase):
             await db.commit()
 
         check = await self.client.post(
-            "/api/v1/devices/filascan/rfid-tags/check",
+            "/api/v1/devices/spool-scanner/rfid-tags/check",
             headers=self.device_header(),
             json={"spool_id": spool_id, "chip_uid": chip_uid},
         )
@@ -632,7 +643,7 @@ class FilaScanPluginTests(unittest.IsolatedAsyncioTestCase):
             self.assertIsNone(spool.rfid_uid_2)
 
         bind = await self.client.post(
-            "/api/v1/devices/filascan/rfid-tags/bind",
+            "/api/v1/devices/spool-scanner/rfid-tags/bind",
             headers=self.device_header(),
             json={"spool_id": spool_id, "chip_uid": "04A1B2C3D4E5F6"},
         )
@@ -641,7 +652,7 @@ class FilaScanPluginTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(bind.json()["slot"], "rfid_uid")
 
         retry = await self.client.post(
-            "/api/v1/devices/filascan/rfid-tags/bind",
+            "/api/v1/devices/spool-scanner/rfid-tags/bind",
             headers=self.device_header(),
             json={"spool_id": spool_id, "chip_uid": chip_uid},
         )
@@ -656,7 +667,7 @@ class FilaScanPluginTests(unittest.IsolatedAsyncioTestCase):
         uid, other = "04AABBCCDDEEFF", "04010203040506"
         sid = await self.create_imported_spool("A" * 32)
         async def send(verified=False, **extra):
-            return await self.client.post("/api/v1/devices/filascan/rfid-tags/release-location",
+            return await self.client.post("/api/v1/devices/spool-scanner/rfid-tags/release-location",
                 headers=self.device_header(), json={"chip_uid": uid, "location_id": 1,
                     "verified_empty": verified, **extra})
         async with self.sessions() as db:
@@ -691,7 +702,7 @@ class FilaScanPluginTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_clear_only_the_confirmed_slot_on_active_or_archived_spools(self):
         uid, other = "04AABBCCDDEEFF", "04010203040506"
-        route = "/api/v1/devices/filascan/rfid-tags/release"
+        route = "/api/v1/devices/spool-scanner/rfid-tags/release"
         for archived in (False, True):
             sid = await self.create_imported_spool(("B" if archived else "A") * 32)
             async with self.sessions() as db:
@@ -700,7 +711,7 @@ class FilaScanPluginTests(unittest.IsolatedAsyncioTestCase):
                 original = row.external_id
                 await db.commit()
             if archived:
-                response = await self.client.post(f"/api/v1/devices/filascan/spools/{sid}/archive",
+                response = await self.client.post(f"/api/v1/devices/spool-scanner/spools/{sid}/archive",
                                                   headers=self.device_header(), json={})
                 self.assertEqual(response.status_code, 200)
             async def send(verified=False, **extra):
@@ -734,7 +745,7 @@ class FilaScanPluginTests(unittest.IsolatedAsyncioTestCase):
             original = row.external_id
             await db.commit()
         async def send(action, **extra):
-            return await self.client.post("/api/v1/devices/filascan/rfid-tags/" + action,
+            return await self.client.post("/api/v1/devices/spool-scanner/rfid-tags/" + action,
                 headers=self.device_header(), json={"spool_id": new, "chip_uid": uid, **extra})
         self.assertEqual((await send("bind")).status_code, 409)
         self.assertEqual((await send("bind", previous_spool_id=999)).status_code, 409)
@@ -765,7 +776,7 @@ class FilaScanPluginTests(unittest.IsolatedAsyncioTestCase):
             "previous_spool_id": old["spool_id"],
         }
         async def create():
-            return await self.client.post("/api/v1/devices/filascan/spools", json=payload,
+            return await self.client.post("/api/v1/devices/spool-scanner/spools", json=payload,
                                           headers=self.device_header())
         self.assertEqual((await create()).status_code, 409)
         async with self.sessions() as db:
@@ -790,7 +801,7 @@ class FilaScanPluginTests(unittest.IsolatedAsyncioTestCase):
         uids = ["04A1B2C3D4E5F6", "04778899AABBCC", "04112233445566"]
         for expected_slot, chip_uid in zip(("rfid_uid", "rfid_uid_2"), uids[:2]):
             response = await self.client.post(
-                "/api/v1/devices/filascan/rfid-tags/bind",
+                "/api/v1/devices/spool-scanner/rfid-tags/bind",
                 headers=self.device_header(),
                 json={"spool_id": spool_id, "chip_uid": chip_uid},
             )
@@ -798,7 +809,7 @@ class FilaScanPluginTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(response.json()["slot"], expected_slot)
 
         full = await self.client.post(
-            "/api/v1/devices/filascan/rfid-tags/bind",
+            "/api/v1/devices/spool-scanner/rfid-tags/bind",
             headers=self.device_header(),
             json={"spool_id": spool_id, "chip_uid": uids[2]},
         )
@@ -821,7 +832,7 @@ class FilaScanPluginTests(unittest.IsolatedAsyncioTestCase):
             await db.commit()
 
         response = await self.client.post(
-            "/api/v1/devices/filascan/rfid-tags/check",
+            "/api/v1/devices/spool-scanner/rfid-tags/check",
             headers=self.device_header(),
             json={"spool_id": second_id, "chip_uid": chip_uid},
         )
@@ -834,7 +845,7 @@ class FilaScanPluginTests(unittest.IsolatedAsyncioTestCase):
             location.identifier = "04:A1:B2:C3:D4:E5:F6"
             await db.commit()
         response = await self.client.post(
-            "/api/v1/devices/filascan/rfid-tags/check",
+            "/api/v1/devices/spool-scanner/rfid-tags/check",
             headers=self.device_header(),
             json={"spool_id": second_id, "chip_uid": chip_uid},
         )
@@ -847,7 +858,7 @@ class FilaScanPluginTests(unittest.IsolatedAsyncioTestCase):
             spool.rfid_uid_2 = "04:A1:B2:C3:D4:E5:F6"
             await db.commit()
         response = await self.client.post(
-            "/api/v1/devices/filascan/rfid-tags/resolve",
+            "/api/v1/devices/spool-scanner/rfid-tags/resolve",
             headers=self.device_header(),
             json={"chip_uid": "04a1b2c3d4e5f6"},
         )
@@ -856,7 +867,7 @@ class FilaScanPluginTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(response.json()["spool_id"], spool_id)
         self.assertEqual(response.json()["slot"], "rfid_uid_2")
         mismatched_pair = await self.client.post(
-            "/api/v1/devices/filascan/rfid-tags/resolve",
+            "/api/v1/devices/spool-scanner/rfid-tags/resolve",
             headers=self.device_header(),
             json={"spool_id": spool_id + 100, "chip_uid": "04A1B2C3D4E5F6"},
         )
@@ -864,7 +875,7 @@ class FilaScanPluginTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_native_rfid_routes_require_allowlisted_device_and_canonical_uid(self):
         spool_id = await self.create_imported_spool()
-        route = "/api/v1/devices/filascan/rfid-tags/check"
+        route = "/api/v1/devices/spool-scanner/rfid-tags/check"
         unauthorized = await self.client.post(
             route,
             headers=self.device_header(2, "scale-secret"),
@@ -884,12 +895,12 @@ class FilaScanPluginTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(archived.status_code, 200)
         payload = {"spool_id": spool_id, "chip_uid": "04A1B2C3D4E5F6"}
         check = await self.client.post(
-            "/api/v1/devices/filascan/rfid-tags/check",
+            "/api/v1/devices/spool-scanner/rfid-tags/check",
             headers=self.device_header(),
             json=payload,
         )
         bind = await self.client.post(
-            "/api/v1/devices/filascan/rfid-tags/bind",
+            "/api/v1/devices/spool-scanner/rfid-tags/bind",
             headers=self.device_header(),
             json=payload,
         )
@@ -902,13 +913,13 @@ class FilaScanPluginTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_missing_malformed_wrong_and_revoked_tokens_return_401(self):
         requests = [
-            await self.client.get("/api/v1/devices/filascan/status"),
+            await self.client.get("/api/v1/devices/spool-scanner/status"),
             await self.client.get(
-                "/api/v1/devices/filascan/status",
+                "/api/v1/devices/spool-scanner/status",
                 headers={"Authorization": "Device malformed"},
             ),
             await self.client.get(
-                "/api/v1/devices/filascan/status",
+                "/api/v1/devices/spool-scanner/status",
                 headers=self.device_header(secret="wrong-secret"),
             ),
         ]
@@ -919,14 +930,14 @@ class FilaScanPluginTests(unittest.IsolatedAsyncioTestCase):
         invalidate_auth_caches()
         requests.append(
             await self.client.get(
-                "/api/v1/devices/filascan/status", headers=self.device_header()
+                "/api/v1/devices/spool-scanner/status", headers=self.device_header()
             )
         )
         self.assertEqual([response.status_code for response in requests], [401] * 4)
 
     async def test_rotated_token_is_rejected_even_if_middleware_cache_is_warm(self):
         first = await self.client.get(
-            "/api/v1/devices/filascan/status", headers=self.device_header()
+            "/api/v1/devices/spool-scanner/status", headers=self.device_header()
         )
         self.assertEqual(first.status_code, 200)
         async with self.sessions() as db:
@@ -935,10 +946,10 @@ class FilaScanPluginTests(unittest.IsolatedAsyncioTestCase):
             await db.commit()
 
         old_token = await self.client.get(
-            "/api/v1/devices/filascan/status", headers=self.device_header()
+            "/api/v1/devices/spool-scanner/status", headers=self.device_header()
         )
         new_token = await self.client.get(
-            "/api/v1/devices/filascan/status",
+            "/api/v1/devices/spool-scanner/status",
             headers=self.device_header(secret="new-secret"),
         )
         self.assertEqual(old_token.status_code, 401)
@@ -946,7 +957,7 @@ class FilaScanPluginTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_valid_unrelated_device_is_forbidden_despite_crud_scope(self):
         response = await self.client.get(
-            "/api/v1/devices/filascan/status",
+            "/api/v1/devices/spool-scanner/status",
             headers=self.device_header(2, "scale-secret"),
         )
         self.assertEqual(response.status_code, 403)
@@ -955,7 +966,7 @@ class FilaScanPluginTests(unittest.IsolatedAsyncioTestCase):
     async def test_saved_allowlist_can_authorize_selected_device_id(self):
         state_module.save_allowed_device_ids({2})
         response = await self.client.get(
-            "/api/v1/devices/filascan/status",
+            "/api/v1/devices/spool-scanner/status",
             headers=self.device_header(2, "scale-secret"),
         )
         self.assertEqual(response.status_code, 200)
@@ -964,7 +975,7 @@ class FilaScanPluginTests(unittest.IsolatedAsyncioTestCase):
     async def test_empty_allowlist_denies_even_a_valid_registered_device(self):
         state_module.save_allowed_device_ids(set())
         response = await self.client.get(
-            "/api/v1/devices/filascan/status", headers=self.device_header()
+            "/api/v1/devices/spool-scanner/status", headers=self.device_header()
         )
         self.assertEqual(response.status_code, 403)
 
@@ -2149,7 +2160,7 @@ class FilaScanPluginTests(unittest.IsolatedAsyncioTestCase):
                         key="bambu_tray_uuid",
                         label="Bambu Tray UUID",
                         field_type="text",
-                        source="filascan_import",
+                        source="spool_scanner_plugin",
                     ),
                     SystemExtraField(
                         target_type="filament",
@@ -2182,7 +2193,7 @@ class FilaScanPluginTests(unittest.IsolatedAsyncioTestCase):
             {
                 ("filament", "article_number", "bambulab"),
                 *{
-                    (target_type, key, "filascan_import")
+                    (target_type, key, "spool_scanner_plugin")
                     for target_type, key, _label, _field_type, _config
                     in service_module.EXTRA_FIELD_DEFINITIONS
                     if (target_type, key) != ("filament", "article_number")
@@ -2631,7 +2642,7 @@ class FilaScanPluginTests(unittest.IsolatedAsyncioTestCase):
             response = await self.import_request(
                 spool_payload(tag_uid=physical_uid)
             )
-            logging.getLogger("filascan_import").info("validation completed")
+            logging.getLogger("spool_scanner_plugin").info("validation completed")
         self.assertEqual(response.status_code, 422)
         self.assertNotIn(physical_uid, "\n".join(captured.output))
 
@@ -2645,16 +2656,19 @@ class FilaScanPluginTests(unittest.IsolatedAsyncioTestCase):
 
 class PluginPackageTests(unittest.TestCase):
     def test_manifest_registers_visible_configuration_page(self):
-        plugin_dir = Path(__file__).resolve().parents[1] / "filascan_import"
+        plugin_dir = Path(__file__).resolve().parents[1] / "spool_scanner_plugin"
         manifest = json.loads((plugin_dir / "plugin.json").read_text())
-        self.assertEqual(manifest["plugin_key"], "filascan_import")
+        self.assertEqual(manifest["plugin_key"], "spool_scanner_plugin")
+        self.assertEqual(plugin_dir.name, manifest["plugin_key"])
+        self.assertEqual(service_module.PLUGIN_KEY, manifest["plugin_key"])
+        self.assertEqual(state_module.STATE_FILE.stem, manifest["plugin_key"])
         self.assertEqual(manifest["name"], "Spool Scanner")
-        self.assertEqual(manifest["version"], "1.0.1")
+        self.assertEqual(manifest["version"], "1.0.0")
         self.assertEqual(
             manifest["homepage"], "https://github.com/MasonVX/spool-scanner-plugin"
         )
         self.assertEqual(manifest["license"], "MIT")
-        self.assertEqual(manifest["page_url"], "/plugin-page/filascan-import")
+        self.assertEqual(manifest["page_url"], "/plugin-page/spool_scanner_plugin")
         self.assertTrue(manifest["show_in_nav"])
         self.assertTrue(manifest["capabilities"]["location_selection"])
         self.assertTrue(manifest["capabilities"]["location_management"])
@@ -2663,7 +2677,7 @@ class PluginPackageTests(unittest.TestCase):
         self.assertTrue((plugin_dir / "page.html").is_file())
 
     def test_configuration_page_uses_standalone_layout_and_user_language(self):
-        plugin_dir = Path(__file__).resolve().parents[1] / "filascan_import"
+        plugin_dir = Path(__file__).resolve().parents[1] / "spool_scanner_plugin"
         page = (plugin_dir / "page.html").read_text()
 
         self.assertIn('class="page-shell"', page)
@@ -2689,19 +2703,19 @@ class PluginPackageTests(unittest.TestCase):
         self.assertIn("'--font-sans'", page)
 
     def test_public_and_admin_routes_are_exported(self):
-        from filascan_import import router as router_module
+        from spool_scanner_plugin import router as router_module
 
         public_paths = {route.path for route in router_module.router.routes}
         admin_paths = {route.path for route in router_module.admin_router.routes}
-        self.assertIn("/devices/filascan/import-spool", public_paths)
-        self.assertIn("/devices/filascan/status", public_paths)
-        self.assertIn("/devices/filascan/web-write/{spool_id}", public_paths)
-        self.assertIn("/devices/filascan/spools", public_paths)
-        self.assertIn("/devices/filascan/spools/{spool_id}/location", public_paths)
-        self.assertIn("/devices/filascan/spools/{spool_id}/archive", public_paths)
-        self.assertIn("/devices/filascan/rfid-tags/check", public_paths)
-        self.assertIn("/devices/filascan/rfid-tags/bind", public_paths)
-        self.assertIn("/devices/filascan/rfid-tags/resolve", public_paths)
+        self.assertIn("/devices/spool-scanner/import-spool", public_paths)
+        self.assertIn("/devices/spool-scanner/status", public_paths)
+        self.assertIn("/devices/spool-scanner/web-write/{spool_id}", public_paths)
+        self.assertIn("/devices/spool-scanner/spools", public_paths)
+        self.assertIn("/devices/spool-scanner/spools/{spool_id}/location", public_paths)
+        self.assertIn("/devices/spool-scanner/spools/{spool_id}/archive", public_paths)
+        self.assertIn("/devices/spool-scanner/rfid-tags/check", public_paths)
+        self.assertIn("/devices/spool-scanner/rfid-tags/bind", public_paths)
+        self.assertIn("/devices/spool-scanner/rfid-tags/resolve", public_paths)
         self.assertIn("/filascan-import/config", admin_paths)
 
     def test_release_builder_creates_installable_archive_and_checksum(self):
@@ -2721,7 +2735,7 @@ class PluginPackageTests(unittest.TestCase):
                 text=True,
             )
 
-            archive_path = output_dir / "filascan-import-1.0.1.zip"
+            archive_path = output_dir / "spool-scanner-plugin-1.0.0.zip"
             checksum_path = archive_path.with_suffix(".zip.sha256")
             self.assertTrue(archive_path.is_file())
             self.assertTrue(checksum_path.is_file())
@@ -2736,10 +2750,10 @@ class PluginPackageTests(unittest.TestCase):
                 self.assertIsNone(archive.testzip())
             self.assertTrue(names)
             self.assertTrue(
-                all(name.startswith("filascan_import/") for name in names)
+                all(name.startswith("spool_scanner_plugin/") for name in names)
             )
-            self.assertIn("filascan_import/plugin.json", names)
-            self.assertIn("filascan_import/LICENSE", names)
+            self.assertIn("spool_scanner_plugin/plugin.json", names)
+            self.assertIn("spool_scanner_plugin/LICENSE", names)
             self.assertFalse(any("__pycache__" in name for name in names))
 
             installer = PluginInstallService(db=None)

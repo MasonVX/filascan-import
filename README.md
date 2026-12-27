@@ -1,22 +1,61 @@
-# Spool Scanner for FilaMan
+# Spool Scanner 1.0.0 for FilaMan
 
 [![CI](https://github.com/MasonVX/spool-scanner-plugin/actions/workflows/ci.yml/badge.svg)](https://github.com/MasonVX/spool-scanner-plugin/actions/workflows/ci.yml)
 [![Release](https://img.shields.io/github/v/release/MasonVX/spool-scanner-plugin?display_name=tag)](https://github.com/MasonVX/spool-scanner-plugin/releases)
 [![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
 
-An independent FilaMan integration plugin that imports decoded Bambu and
-OpenPrintTag spool data from an authorized NFC scanner. The scanner uses its
-existing Device token; the plugin handles the inventory changes without
-granting general-purpose inventory permissions.
+The FilaMan companion plugin for the
+[Spool Scanner firmware](https://github.com/MasonVX/FilaScan). It imports
+decoded Bambu and OpenPrintTag spools from devices running that firmware.
+It is not a generic NFC reader integration. The scanner uses its FilaMan
+Device token without needing general-purpose inventory permissions.
 
-Previously named **FilaScan Spool Import**. Existing users can upgrade in
-place: the plugin key, configuration and API routes are unchanged.
+**Requirements:** FilaMan **3.14.0 or newer** and
+[Spool Scanner firmware 1.0.1](https://github.com/MasonVX/FilaScan/releases/tag/filascan-v1.0.1)
+or a compatible later version. The firmware and plugin must both use
+`/api/v1/devices/spool-scanner/`. There is no alias for the old device API.
 
-[Downloads and release notes](https://github.com/MasonVX/spool-scanner-plugin/releases)
+## Installation
 
-With 0.5.0 and compatible firmware, enabling Auto-assignment on the FilaMan device
+1. If the previous FilaScan Import plugin (`filascan_import`) is installed,
+   note which scanners were authorized. Uninstall it **without deleting its
+   data**, then restart FilaMan. The two plugins share admin routes and must
+   not run together.
+2. Upload `spool-scanner-plugin-1.0.0.zip` under **Admin → Plugins → Upload ZIP**.
+   The ZIP contains the `spool_scanner_plugin/` directory. Enable the plugin
+   if needed and restart FilaMan when prompted.
+3. Open **Spool Scanner** in FilaMan at `/plugin-page/spool_scanner_plugin`.
+   Select your active, registered scanner under **Authorized devices** and
+   save. The old allow-list is not copied.
+4. Configure the FilaMan URL and matching Device token on the scanner if
+   needed. Existing device registrations and tokens can be reused. Update the
+   scanner firmware and the plugin together before resuming imports.
+
+The new key `spool_scanner_plugin` is a separate installation, not an
+in-place update of `filascan_import`. Installing it does not migrate or
+rewrite inventory records. For a rollback, remove the new plugin without
+deleting data, restart FilaMan, and restore the previous plugin ZIP and its
+matching firmware together.
+
+[Plugin downloads and release notes](https://github.com/MasonVX/spool-scanner-plugin/releases)
+
+## Appearance and language
+
+When embedded in FilaMan's same-origin frame, the plugin follows the active
+**Brand, Light or Dark** theme. It picks up palette changes and late-loaded
+host styles without reloading. The page uses FilaMan's shared Space Grotesk
+font through `/plugin-fonts.css`. Without access to the host, it uses its
+local palette for the saved theme, or Brand by default, and falls back to
+system fonts if the shared font is unavailable. FilaMan provides the sidebar.
+
+The page uses English or German according to the signed-in FilaMan user's
+language. There is no separate language switch.
+
+## Scanner actions
+
+With compatible firmware, enabling Auto-assignment on the FilaMan device
 advertises `auto_assign` in the status response. After an online scan the device
-calls `POST /api/v1/devices/filascan/spools/{spool_id}/auto-assign` with `{}`.
+calls `POST /api/v1/devices/spool-scanner/spools/{spool_id}/auto-assign` with `{}`.
 The plugin rechecks the device setting, loads the active spool from FilaMan and
 uses the configured timeout. An `armed` response means a connected printer driver
 accepted the pending scan. No weight or opening event is recorded. Drivers that
@@ -24,14 +63,14 @@ support a shared claim can wait together. Otherwise only the first eligible
 driver is armed. Printer writes follow the driver's read-only setting.
 
 Authorized devices can create an unbound spool with
-`POST /api/v1/devices/filascan/spools`. Supply `filament_id`, `location_id`,
+`POST /api/v1/devices/spool-scanner/spools`. Supply `filament_id`, `location_id`,
 `filament_weight_g` (net grams), and a unique UUID `request_id`. Reuse the
 same request ID and parameters after an uncertain response. The response
 contains `status` (created or existing) and `spool_id`. The catalog's
 default spool weight supplies the tare, with a 250 g fallback. Only new
 spools and user-managed locations are supported.
 
-`GET /api/v1/devices/filascan/web-write/{spool_id}` returns
+`GET /api/v1/devices/spool-scanner/web-write/{spool_id}` returns
 `pending: true` and the original `issued_at` timestamp only for the authorized device's matching pending write
 within 90 seconds, with no replacement slot requested. Otherwise it returns
 `pending: false` without `issued_at`. RFID binding remains a
@@ -85,12 +124,12 @@ is denied with HTTP 403.
 ## Endpoints
 
 ```http
-GET /api/v1/devices/filascan/status
+GET /api/v1/devices/spool-scanner/status
 Authorization: Device dev.<id>.<secret>
 ```
 
 ```http
-POST /api/v1/devices/filascan/import-spool?type=bambu
+POST /api/v1/devices/spool-scanner/import-spool?type=bambu
 Authorization: Device dev.<id>.<secret>
 Content-Type: application/json
 ```
@@ -128,7 +167,7 @@ each proposal and its affected records before applying.
 - Clear the exact legacy width 11.489999771118164 mm separately on a spool
   or filament. No replacement width is inferred.
 - Only for an unlinked, unprotected generated profile with exclusively
-  verified FilaScan imports, supplement matching RGB with recorded alpha
+  verified scanner imports, supplement matching RGB with recorded alpha
   if all linked scans agree. Shared RGB colors remain unchanged.
 - Other suspicious measurements, including temperature, length and tare,
   are for manual review only. No weights or assignments are changed.
@@ -143,7 +182,7 @@ No data is submitted to FilaMan-DB.
 
 ### Create a spool from the scanner
 
-An authorized scanner can send `POST /api/v1/devices/filascan/spools` with
+An authorized scanner can send `POST /api/v1/devices/spool-scanner/spools` with
 `filament_id`, `location_id`, `filament_weight_g` and a UUID in `request_id`.
 The scanner includes `chip_uid` to reject a sticker already assigned to a
 spool or location before creating the spool. The endpoint returns `spool_id`.
@@ -152,12 +191,12 @@ separately after the scanner verifies the written sticker.
 
 ### Reuse a sticker
 
-With `location_sticker_clear` (0.6.0+), the scanner checks the location ID and chip UID at
-`POST /api/v1/devices/filascan/rfid-tags/release-location` before clearing the sticker.
+When status advertises `location_sticker_clear`, the scanner checks the location ID and chip UID at
+`POST /api/v1/devices/spool-scanner/rfid-tags/release-location` before clearing the sticker.
 Only a verified empty sticker releases the matching identifier on a regular storage location.
 
-With `sticker_clear` (0.4.2+), the scanner checks ownership at
-`POST /devices/filascan/rfid-tags/release` with `verified_empty=false`.
+When status advertises `sticker_clear`, the scanner checks ownership at
+`POST /api/v1/devices/spool-scanner/rfid-tags/release` with `verified_empty=false`.
 Only after explicit confirmation, erasing the scanner's record and verifying
 readback does it send `verified_empty=true` to release the single matching
 UID. Active and archived spools keep their history and other identifiers.
@@ -168,14 +207,14 @@ check and bind. The previous slot remains populated during creation and
 preflight. After NFC verification, bind transfers only this UID in one
 transaction. The other slot, both spool records and their external IDs remain
 intact. A location, ambiguous owner, changed source or full destination blocks
-the transfer. Older clients omit the field and retain add-only behavior.
+the transfer. Omitting `previous_spool_id` retains add-only behavior.
 
 ### Native RFID binding
 
 ```http
-POST /api/v1/devices/filascan/rfid-tags/check
-POST /api/v1/devices/filascan/rfid-tags/bind
-POST /api/v1/devices/filascan/rfid-tags/resolve
+POST /api/v1/devices/spool-scanner/rfid-tags/check
+POST /api/v1/devices/spool-scanner/rfid-tags/bind
+POST /api/v1/devices/spool-scanner/rfid-tags/resolve
 Authorization: Device dev.<id>.<secret>
 Content-Type: application/json
 ```
@@ -196,7 +235,7 @@ changed by tag operations. Archived spools cannot receive new bindings.
 ### Review a scanned filament
 
 The status flag `import_review` enables the following device routes under
-`/api/v1/devices/filascan`. Both accept the existing Bambu or OpenPrintTag scan payload.
+`/api/v1/devices/spool-scanner`. Both accept the existing Bambu or OpenPrintTag scan payload.
 
 1. `POST /match-spool` is read-only. A known external ID or a single safe product
    returns `matched`. Otherwise the result is `selection_required` with up to five
@@ -208,7 +247,7 @@ The status flag `import_review` enables the following device routes under
    confirmed new product use `"decision":{"revision":"<preview revision>","create":true}`.
    Manual selection is restricted to the scanned manufacturer and material.
    Changed scans or catalog data require a fresh preview. Cancel sends no import.
-3. Repeating a completed import resolves the same external ID. The legacy
+3. Repeating a completed import resolves the same external ID. The direct
    `/import-spool` route also returns HTTP 409 for unresolved scans without a decision.
 
 Bambu requires a matching product code or reliable material and variant IDs,
@@ -217,7 +256,7 @@ a normalized product name and compatible ordered colors. Similarity only ranks
 suggestions. An explicit selection applies to one spool.
 
 ```http
-POST /api/v1/devices/filascan/spools/<spool_id>/location
+POST /api/v1/devices/spool-scanner/spools/<spool_id>/location
 Authorization: Device dev.<id>.<secret>
 Content-Type: application/json
 
@@ -225,7 +264,7 @@ Content-Type: application/json
 ```
 
 ```http
-POST /api/v1/devices/filascan/spools/<spool_id>/archive
+POST /api/v1/devices/spool-scanner/spools/<spool_id>/archive
 Authorization: Device dev.<id>.<secret>
 Content-Type: application/json
 
@@ -285,9 +324,9 @@ through FilaMan's native `rfid_uid` and `rfid_uid_2` fields; Bambu chip metadata
 remains in its separate `bambu_rfid_tag_1/2` custom fields.
 
 Bambu imports also populate FilaMan's native nozzle and bed temperature
-ranges and drying temperature and time when the backend supports them.
+ranges and drying temperature and time.
 Rescans fill missing values without overwriting existing values. The plugin
-still keeps the legacy custom metadata for compatibility with older backends.
+still keeps the legacy custom metadata for integrations that read it.
 
 OpenPrintTag does not register additional system fields. Its instance UUID is
 stored in native `external_id`. Spool custom fields preserve source RGBA values
@@ -297,36 +336,18 @@ prefers exact alpha and accepts legacy RGB if no exact match exists. Different
 explicit alpha values never match. Existing catalog colors, temperature fields
 and spool weights are preserved.
 
-Upgrading removes obsolete plugin-owned field definitions on the next scan
+The next scan removes obsolete plugin-owned field definitions
 while retaining existing record data. Legacy `bambu_color_code` and
 `bambu_product_code` values remain readable, but new imports write only the
 canonical `article_number`.
 
-## Installation
-
-Download `filascan-import-<version>.zip` from the
-[GitHub Releases page](https://github.com/MasonVX/spool-scanner-plugin/releases) and
-upload it in FilaMan under **System → Plugins**. The ZIP contains the required
-top-level `filascan_import/` directory. Installed integration routers are
-mounted under `/api/v1` by FilaMan.
-
-After installation:
-
-1. Restart FilaMan when requested.
-2. Open **Spool Scanner** from FilaMan's plugin navigation.
-3. Select the registered scanner and save the allow-list.
-4. Configure the matching FilaMan URL and Device token on the scanner.
-
 ## Compatibility and independence
 
-Version 1.0.1 requires FilaMan 3.14.0 or newer. For the scanner-side review of
-uncertain matches, use a scanner firmware build that supports the import
-review API, such as [0.3.0-beta.18](https://github.com/MasonVX/FilaScan/releases/tag/filascan-v0.3.0-beta.18).
-Older firmware can report a conflict on uncertain imports. The plugin's
-stable release does not change the scanner firmware release channel.
+The [Spool Scanner firmware repository](https://github.com/MasonVX/FilaScan)
+is separate from this FilaMan integration. Firmware that uses
+`/api/v1/devices/filascan/` needs the previous plugin. The separately
+authenticated admin API remains at `/api/v1/filascan-import/`.
 
-This repository contains only the FilaMan integration plugin. The scanner
-firmware is maintained separately in [MasonVX/FilaScan](https://github.com/MasonVX/FilaScan).
 The plugin is independent of the Bambu Cloud Connect integration and the Bambu
 Lab printer driver. Bambu integrations share `external_id=bambulab:<TRAY_UUID>`;
 OpenPrintTag inventory uses its separate `openprinttag:<instance-uuid>` namespace.
@@ -335,11 +356,6 @@ FilaMan loads integration plugins against its own backend APIs. Continuous
 integration therefore checks this plugin against the current public
 [Fire-Devils/filaman-system](https://github.com/Fire-Devils/filaman-system)
 backend before building a release artifact.
-
-The configuration page follows FilaMan's Brand, Light and Dark themes while
-embedded in its same-origin frame. It loads Space Grotesk from
-`/plugin-fonts.css` and has local color and system font fallbacks for standalone
-use and older installations.
 
 ## Local tests
 
@@ -368,7 +384,7 @@ python3 scripts/build_release.py
 ```
 
 Artifacts are written to `dist/`. Pushing a tag named
-`filascan-import-v<version>` runs the complete test suite and publishes the ZIP
+`spool-scanner-plugin-v<version>` runs the complete test suite and publishes the ZIP
 and checksum as a GitHub release. See [RELEASE.md](RELEASE.md) for the maintainer
 checklist and [CHANGELOG.md](CHANGELOG.md) for release notes.
 
@@ -386,6 +402,6 @@ responsible for reviewing and publishing all changes.
 
 ## License
 
-Spool Scanner is released under the [MIT License](LICENSE). FilaMan, FilaScan,
+Spool Scanner is released under the [MIT License](LICENSE). FilaMan,
 Bambu Lab and related product names remain the property of their respective
 owners. This community plugin is not affiliated with or endorsed by Bambu Lab.

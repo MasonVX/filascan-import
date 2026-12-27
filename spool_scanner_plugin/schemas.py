@@ -228,7 +228,7 @@ class ImportResponse(BaseModel):
 
 class StatusResponse(BaseModel):
     status: Literal["ready"] = "ready"
-    plugin: Literal["filascan_import"] = "filascan_import"
+    plugin: Literal["spool_scanner_plugin"] = "spool_scanner_plugin"
     version: str
     device_id: int
     bambu_import: Literal[True] = True
