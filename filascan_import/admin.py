@@ -8,6 +8,7 @@ from app.api.deps import DBSession, RequirePermission
 from app.models import Device
 
 from . import __version__
+from .cleanup import CleanupSelection, apply_selection, review
 from .state import load_allowed_device_ids, save_allowed_device_ids
 
 
@@ -80,3 +81,21 @@ async def update_config(
             )
     save_allowed_device_ids(requested)
     return {"allowed_device_ids": sorted(requested)}
+
+
+
+@admin_router.get("/cleanup")
+async def preview_cleanup(db: DBSession, principal=RequirePermission("admin:devices_manage"),
+                          filaments=RequirePermission("filaments:update"),
+                          spools=RequirePermission("spools:update")):
+    preview, _ = await review(db)
+    return preview
+
+
+@admin_router.post("/cleanup")
+async def apply_cleanup(payload: CleanupSelection, db: DBSession,
+                        principal=RequirePermission("admin:devices_manage"),
+                        filaments=RequirePermission("filaments:update"),
+                        spools=RequirePermission("spools:update"),
+                        colors=RequirePermission("colors:create")):
+    return await apply_selection(db, payload)

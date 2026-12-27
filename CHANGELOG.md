@@ -2,6 +2,53 @@
 
 All notable changes to this project are documented in this file.
 
+## [0.7.0]
+
+- Review uncertain Bambu and OpenPrintTag matches before adding a spool. Choose a suggestion, search the catalog or confirm a new filament.
+- Preserve translucent colors and validate scanned measurements.
+- Review older Bambu measurement errors in Data cleanup. Corrections require explicit selection.
+
+## [0.6.0]
+
+- Release a verified location sticker while keeping the location and its spools.
+
+## [0.5.0]
+
+- Arm automatic printer slot assignment from an authorized FilaScan scan using
+  the device's existing switch and timeout, without a scale measurement.
+
+## [0.4.2]
+
+- Release one verified FilaScan sticker from an active or archived spool.
+  Preserve the second UID, external ID, spool status and history.
+
+## [0.4.1]
+
+- Support explicitly confirmed sticker transfers between spools. Recheck
+  the previous owner and destination before changing either RFID slot.
+- Keep existing clients on the original add-only behavior.
+
+## [0.4.0]
+
+- Add idempotent creation of unbound spools and a device-scoped pending web-write check.
+
+## [0.3.0]
+
+### Added
+
+- Authenticated, allow-listed preflight, bind and resolve endpoints for native
+  FilaMan RFID tags.
+- Add-only binding to the native `rfid_uid` and `rfid_uid_2` spool fields. A
+  UID already owned by another spool or location, or a full pair of slots,
+  returns a conflict instead of stealing or replacing a tag.
+- Idempotent binding retries and canonical UID normalization for 4, 7 and 10
+  byte chip identifiers.
+
+### Security
+
+- Native tag binding never uses FilaMan's generic RFID reassignment helper and
+  does not alter spool weights.
+
 ## [0.2.1]
 
 ### Fixed

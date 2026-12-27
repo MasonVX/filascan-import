@@ -7,6 +7,7 @@ import sys
 import tempfile
 import unittest
 import zipfile
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from unittest.mock import AsyncMock, patch
 
@@ -16,7 +17,9 @@ from sqlalchemy import event, func, select
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 from app.api import deps as deps_module
-from app.api.v1.filaments import router_filaments
+from app.api.v1.filaments import router as router_manufacturers, router_filaments
+from app.api.v1.devices import router as native_devices_router
+from app.api.v1.spools import router_spools, router_locations
 from app.core import middleware as middleware_module
 from app.core.middleware import AuthMiddleware, invalidate_auth_caches
 from app.core.security import hash_token
@@ -96,6 +99,187 @@ def openprinttag_payload(**overrides):
 
 
 class FilaScanPluginTests(unittest.IsolatedAsyncioTestCase):
+    async def test_catalog_access_without_native_creation_permission(self):
+        self.app.include_router(router_manufacturers, prefix="/api/v1")
+        self.app.include_router(router_spools, prefix="/api/v1")
+        self.app.include_router(router_locations, prefix="/api/v1")
+        existing = (await self.import_request()).json()
+        url = "/api/v1/devices/filascan/catalog"
+        denied = await self.client.get(url, headers=self.device_header(2, "scale-secret"))
+        self.assertEqual(denied.status_code, 403)
+        index = await self.client.get(url, headers=self.device_header())
+        maker = index.json()["manufacturers"][0]
+        filtered = await self.client.get("/api/v1/filaments", headers=self.device_header(),
+            params={"manufacturer_id": maker["value"], "type": maker["materials"][0], "sort_by": "id"})
+        self.assertEqual(filtered.json()["items"][0]["id"], existing["filament_id"])
+        for path in ["manufacturers", "filaments", "locations"]:
+            response = await self.client.get(
+                f"/api/v1/{path}?page=1&page_size=1", headers=self.device_header()
+            )
+            self.assertEqual(response.status_code, 200, response.text)
+            self.assertGreater(response.json()["total"], 0)
+            item = response.json()["items"][0]
+            self.assertGreater(item["id"], 0)
+            if path == "filaments":
+                self.assertTrue(item["designation"])
+                self.assertTrue(item["material_type"])
+                self.assertTrue(item["manufacturer"]["name"])
+                self.assertTrue(item["colors"][0]["color"]["hex_code"])
+            else:
+                self.assertTrue(item["name"])
+        for path in ["filaments/types", f"spools/{existing['spool_id']}"]:
+            response = await self.client.get(f"/api/v1/{path}", headers=self.device_header())
+            self.assertEqual(response.status_code, 200, response.text)
+        denied = await self.client.post("/api/v1/spools", headers=self.device_header(),
+                                        json={"filament_id": existing["filament_id"]})
+        self.assertEqual(denied.status_code, 403, denied.text)
+
+    async def test_create_spool_and_retry(self):
+        imported = await self.import_request()
+        self.assertEqual(imported.status_code, 201)
+        filament_id = imported.json()["filament_id"]
+        payload = {
+            "filament_id": filament_id, "location_id": 1,
+            "filament_weight_g": 850,
+            "request_id": "8bc3b75d-4702-4c46-a9c1-2fc81ec03ebf",
+        }
+        url = "/api/v1/devices/filascan/spools"
+        denied = await self.client.post(url, json=payload, headers=self.device_header(2, "scale-secret"))
+        self.assertEqual(denied.status_code, 403)
+        for invalid in [{"location_id": 999}, {"filament_weight_g": 0}]:
+            rejected = await self.client.post(url, json={**payload, **invalid}, headers=self.device_header())
+            self.assertEqual(rejected.status_code, 422, rejected.text)
+        first = await self.client.post(url, json=payload, headers=self.device_header())
+        self.assertEqual(first.status_code, 201, first.text)
+        retry = await self.client.post(url, json=payload, headers=self.device_header())
+        self.assertEqual(retry.status_code, 200, retry.text)
+        self.assertEqual(first.json()["spool_id"], retry.json()["spool_id"])
+        conflict = await self.client.post(url, json={**payload, "filament_weight_g": 900}, headers=self.device_header())
+        self.assertEqual(conflict.status_code, 409)
+        async with self.sessions() as db:
+            spool = await db.get(Spool, first.json()["spool_id"])
+            self.assertEqual(spool.remaining_weight_g, 850)
+            self.assertEqual(spool.initial_total_weight_g, 850 + spool.empty_spool_weight_g)
+            self.assertIsNone(spool.rfid_uid)
+
+    async def test_create_spool_chip_uid_conflicts_and_retry_after_binding(self):
+        imported = await self.import_request()
+        owner_id = imported.json()["spool_id"]
+        payload = {
+            "filament_id": imported.json()["filament_id"], "location_id": 1,
+            "filament_weight_g": 850,
+            "request_id": "8bc3b75d-4702-4c46-a9c1-2fc81ec03ebf",
+            "chip_uid": "04a1b2c3d4e5f6",
+        }
+        url = "/api/v1/devices/filascan/spools"
+        async def create(**changes):
+            return await self.client.post(url, json={**payload, **changes}, headers=self.device_header())
+
+        for invalid in ("00000000", "04:A1:B2:C3:D4:E5:F6", "123456789", "GGGGGGGG"):
+            self.assertEqual((await create(chip_uid=invalid)).status_code, 422)
+        async with self.sessions() as db:
+            owner = await db.get(Spool, owner_id)
+            owner.rfid_uid = "04:A1:B2:C3:D4:E5:F6"
+            await db.commit()
+        self.assertEqual((await create()).status_code, 409)
+        async with self.sessions() as db:
+            owner = await db.get(Spool, owner_id)
+            owner.rfid_uid = None
+            location = await db.get(Location, 1)
+            location.identifier = "04-A1-B2-C3-D4-E5-F6"
+            await db.commit()
+        self.assertEqual((await create()).status_code, 409)
+        async with self.sessions() as db:
+            location = await db.get(Location, 1)
+            location.identifier = "shelf-a"
+            await db.commit()
+        created = await create()
+        self.assertEqual(created.status_code, 201, created.text)
+        spool_id = created.json()["spool_id"]
+        async with self.sessions() as db:
+            spool = await db.get(Spool, spool_id)
+            self.assertIsNone(spool.rfid_uid)
+            await service_module.bind_rfid_tag(db, spool_id=spool_id, chip_uid="04A1B2C3D4E5F6")
+        retry = await create(chip_uid="04A1B2C3D4E5F6")
+        self.assertEqual(retry.status_code, 200, retry.text)
+        self.assertEqual(retry.json()["spool_id"], spool_id)
+        self.assertEqual((await create(chip_uid="04A1B2C3D4E5F7")).status_code, 409)
+
+    async def test_concurrent_create_retries_share_one_spool(self):
+        imported = await self.import_request()
+        payload = {
+            "filament_id": imported.json()["filament_id"], "location_id": 1,
+            "filament_weight_g": 850,
+            "request_id": "8bc3b75d-4702-4c46-a9c1-2fc81ec03ebf",
+        }
+        url = "/api/v1/devices/filascan/spools"
+        responses = await asyncio.gather(*(
+            self.client.post(url, json=payload, headers=self.device_header())
+            for _ in range(4)
+        ))
+        self.assertEqual(sorted(r.status_code for r in responses), [200, 200, 200, 201])
+        self.assertEqual(len({r.json()["spool_id"] for r in responses}), 1)
+        async with self.sessions() as db:
+            self.assertEqual(await db.scalar(select(func.count()).select_from(Spool)), 2)
+
+    async def test_native_web_result_after_binding_preserves_other_owner(self):
+        first = await self.import_request()
+        spool_id = first.json()["spool_id"]
+        second = await self.import_request(spool_payload(external_id="A" * 32))
+        other_id = second.json()["spool_id"]
+        uid = "04AABBCCDDEEFF"
+        async with self.sessions() as db:
+            device = await db.get(Device, 1)
+            device.ip_address = "192.0.2.10"
+            operator = await db.get(Device, 2)
+            operator.scopes = ["spools:update", "spools:read"]
+            other = await db.get(Spool, other_id)
+            other.rfid_uid = "04112233445566"
+            await db.commit()
+        operator_headers = self.device_header(2, "scale-secret")
+        with patch("app.api.v1.devices.httpx.AsyncClient") as http:
+            trigger = await self.client.post("/api/v1/devices/1/write-tag", headers=operator_headers,
+                                             json={"spool_id": spool_id})
+            self.assertEqual(trigger.status_code, 200, trigger.text)
+            call = http.return_value.__aenter__.return_value.post.await_args
+            self.assertEqual(str(call.args[0]), "http://192.0.2.10/api/v1/rfid/write")
+            self.assertEqual(call.kwargs["json"], {"spool_id": spool_id})
+        pending_url = f"/api/v1/devices/filascan/web-write/{spool_id}"
+        pending = await self.client.get(pending_url, headers=self.device_header())
+        self.assertTrue(pending.json()["pending"])
+        async with self.sessions() as db:
+            result = await service_module.bind_rfid_tag(db, spool_id=spool_id, chip_uid=uid)
+            self.assertEqual(result.status, "bound")
+        response = await self.client.post(
+            "/api/v1/devices/rfid-result",
+            json={"success": True, "tag_uuid": uid},
+            headers=self.device_header(),
+        )
+        self.assertEqual(response.status_code, 200, response.text)
+        status = await self.client.get("/api/v1/devices/1/write-status", headers=operator_headers)
+        self.assertEqual(status.json()["status"], "success")
+        self.assertFalse((await self.client.get(pending_url, headers=self.device_header())).json()["pending"])
+        async with self.sessions() as db:
+            self.assertEqual((await db.get(Spool, spool_id)).rfid_uid, uid)
+            self.assertEqual((await db.get(Spool, other_id)).rfid_uid, "04112233445566")
+
+    async def test_web_write_pending(self):
+        url = "/api/v1/devices/filascan/web-write/66"
+        for seconds, replacement, expected in [(10, None, True), (100, None, False), (10, "rfid_uid", False)]:
+            async with self.sessions() as db:
+                device = await db.get(Device, 1)
+                device.custom_fields = {"last_write_result": {
+                    "status": "pending", "spool_id": 66, "replace_slot": replacement,
+                    "timestamp": (datetime.now(timezone.utc) - timedelta(seconds=seconds)).isoformat(),
+                }}
+                await db.commit()
+            response = await self.client.get(url, headers=self.device_header())
+            self.assertEqual(response.json()["pending"], expected)
+            if expected:
+                self.assertIn("issued_at", response.json())
+            else:
+                self.assertNotIn("issued_at", response.json())
+
     async def asyncSetUp(self):
         self.temporary = tempfile.TemporaryDirectory()
         database_path = Path(self.temporary.name) / "filaman.db"
@@ -170,6 +354,7 @@ class FilaScanPluginTests(unittest.IsolatedAsyncioTestCase):
         self.app = FastAPI()
         self.app.include_router(router, prefix="/api/v1")
         self.app.include_router(router_filaments, prefix="/api/v1")
+        self.app.include_router(native_devices_router, prefix="/api/v1")
         self.app.dependency_overrides[deps_module.get_db] = override_get_db
         self.app.add_middleware(AuthMiddleware)
         self.middleware_patch = patch.object(
@@ -194,7 +379,15 @@ class FilaScanPluginTests(unittest.IsolatedAsyncioTestCase):
     def device_header(device_id=1, secret=DEVICE_SECRET):
         return {"Authorization": f"Device dev.{device_id}.{secret}"}
 
-    async def import_request(self, payload=None, spool_type="bambu", headers=None):
+    async def preview(self, payload):
+        return await self.client.post("/api/v1/devices/filascan/match-spool", headers=self.device_header(), json=payload)
+
+    async def import_request(self, payload=None, spool_type="bambu", headers=None, confirm=True):
+        payload = payload or spool_payload()
+        if confirm and not headers and "decision" not in payload:
+            review = await self.preview(payload)
+            if review.status_code == 200 and review.json()["status"] == "not_found":
+                payload = dict(payload, decision=dict(revision=review.json()["revision"], create=True))
         suffix = "" if spool_type is None else f"?type={spool_type}"
         return await self.client.post(
             f"/api/v1/devices/filascan/import-spool{suffix}",
@@ -226,15 +419,485 @@ class FilaScanPluginTests(unittest.IsolatedAsyncioTestCase):
             {
                 "status": "ready",
                 "plugin": "filascan_import",
-                "version": "0.2.1",
+                "version": "0.7.0",
                 "device_id": 1,
                 "bambu_import": True,
                 "openprinttag_import": True,
+                "import_review": True,
+                "openprinttag_metadata": True,
                 "location_selection": True,
                 "location_management": True,
                 "spool_archiving": True,
+                "native_rfid_tag_binding": True,
+                "sticker_reuse": True,
+                "sticker_clear": True,
+                "location_sticker_clear": True,
+                "create_spool": True,
+                "web_write": True,
+                "auto_assign": False,
             },
         )
+
+    async def enable_auto_assign(self):
+        async with self.sessions() as db:
+            device = await db.get(Device, 1)
+            device.auto_assign_enabled = True
+            device.auto_assign_timeout = 37
+            await db.commit()
+
+    async def test_auto_assign_device_switch_and_primary_proxy(self):
+        path = "/api/v1/devices/filascan/spools/4/auto-assign"
+        headers = self.device_header()
+        with patch("app.api.v1.devices._is_primary_worker", return_value=False), patch(
+            "app.api.v1.printers._proxy_to_primary", return_value={"armed": True}
+        ) as proxy:
+            result = await self.client.post(path, headers=headers)
+            self.assertEqual(result.json(), {"armed": False})
+            await self.enable_auto_assign()
+            denied = await self.client.post(path, headers=self.device_header(2))
+            self.assertIn(denied.status_code, (401, 403))
+            proxy.assert_not_awaited()
+            status = await self.client.get("/api/v1/devices/filascan/status", headers=headers)
+            self.assertTrue(status.json()["auto_assign"])
+            result = await self.client.post(path, headers=headers)
+            self.assertEqual(result.json(), {"armed": True})
+            self.assertEqual(proxy.await_args.kwargs["path"], path)
+
+    async def test_auto_assign_read_only_without_measurement(self):
+        from app.plugins.manager import plugin_manager
+        from unittest.mock import Mock
+
+        spool_id = await self.create_imported_spool()
+        path = f"/api/v1/devices/filascan/spools/{spool_id}/auto-assign"
+        await self.enable_auto_assign()
+        async with self.sessions() as db:
+            spool = await db.get(Spool, spool_id)
+            before = (spool.remaining_weight_g, spool.location_id, spool.opened_at)
+        driver = Mock()
+        driver.health.return_value = {"connected": True, "read_only": True}
+        driver.assign_pending_spool = AsyncMock()
+        second = Mock()
+        second.health.return_value = {"connected": True}
+        second.assign_pending_spool = AsyncMock()
+        with patch("app.api.v1.devices._is_primary_worker", return_value=True), patch.object(
+            plugin_manager, "drivers", {3: driver, 4: second}
+        ), patch.object(plugin_manager, "enrich_filament_data",
+                        side_effect=lambda **kw: kw["filament_data"]):
+            result = await self.client.post(path, headers=self.device_header())
+            self.assertEqual(result.json(), {"armed": True})
+            second.assign_pending_spool.assert_not_awaited()
+            args = driver.assign_pending_spool.await_args.kwargs
+            self.assertEqual(args["spool_id"], spool_id)
+            self.assertEqual(args["timeout_seconds"], 37)
+            self.assertTrue(args["filament_data"]["material_type"])
+            async with self.sessions() as db:
+                spool = await db.get(Spool, spool_id)
+                self.assertEqual(before, (spool.remaining_weight_g, spool.location_id, spool.opened_at))
+                spool.archived_at = datetime.now(timezone.utc)
+                await db.commit()
+            result = await self.client.post(path, headers=self.device_header())
+            self.assertEqual(result.status_code, 409)
+            driver.assign_pending_spool.assert_awaited_once()
+
+    async def create_imported_spool(self, tray_uuid=TRAY_UUID):
+        response = await self.import_request(spool_payload(external_id=tray_uuid))
+        self.assertIn(response.status_code, (200, 201))
+        return response.json()["spool_id"]
+
+    async def test_preview_is_read_only_and_legacy_import_fails_closed(self):
+        payload = spool_payload()
+        review = (await self.preview(payload)).json()
+        self.assertEqual(review["status"], "not_found")
+        self.assertEqual((await self.import_request(payload, confirm=False)).status_code, 409)
+        async with self.sessions() as db:
+            for model in (Spool, Manufacturer, Color, Filament, SystemExtraField):
+                self.assertEqual(await db.scalar(select(func.count()).select_from(model)), 0)
+        decision = dict(revision=review["revision"], create=True)
+        for status in (201, 200):
+            result = await self.client.post("/api/v1/devices/filascan/import-reviewed?type=bambu",
+                headers=self.device_header(), json=dict(payload, decision=decision))
+            self.assertEqual(result.status_code, status, result.text)
+        known = (await self.preview(payload)).json()
+        self.assertEqual(known["spool_id"], result.json()["spool_id"])
+        second = dict(payload, external_id="C" * 32)
+        self.assertEqual((await self.preview(second)).json()["status"], "matched")
+        created = await self.import_request(second, confirm=False)
+        self.assertEqual(created.status_code, 201)
+        self.assertEqual(created.json()["filament_id"], known["filament_id"])
+
+    async def test_yellows_stale_decision_and_manual_retry(self):
+        lemon = spool_payload(material_id="GFA01", variant_id="A01-Y2", color_name="Lemon Yellow",
+            detailed_filament_type="PLA Matte", bambu_color_code="11400", primary_rgba="#F7D959FF")
+        first = await self.import_request(lemon)
+        fid = first.json()["filament_id"]
+        sunflower = dict(lemon, external_id="D" * 32, material_id="GFA00", variant_id="A00-Y2",
+            color_name="Sunflower Yellow", detailed_filament_type="PLA Basic",
+            bambu_color_code="10402", primary_rgba="#FEC600FF")
+        review = (await self.preview(sunflower)).json()
+        self.assertEqual(review["status"], "selection_required")
+        self.assertIn("code", review["candidates"][0]["differences"])
+        self.assertIn("variant", review["candidates"][0]["differences"])
+        self.assertEqual((await self.import_request(sunflower, confirm=False)).status_code, 409)
+        decision = dict(filament_id=fid, revision=review["revision"])
+        async with self.sessions() as db:
+            row = await db.get(Filament, fid)
+            row.designation = "Lemon Yellow (11400)"
+            await db.commit()
+        self.assertEqual((await self.import_request(dict(sunflower, decision=decision))).status_code, 409)
+        decision["revision"] = (await self.preview(sunflower)).json()["revision"]
+        for status in (201, 200):
+            response = await self.import_request(dict(sunflower, decision=decision))
+            self.assertEqual(response.status_code, status, response.text)
+        async with self.sessions() as db:
+            self.assertEqual((await db.get(Filament, fid)).custom_fields["article_number"], "11400")
+            self.assertEqual(await db.scalar(select(func.count()).select_from(Spool)), 2)
+
+    async def test_palette_white_and_code_color_conflict(self):
+        white = spool_payload(color_name="Palette White", material_id="GFA00", variant_id="A00-W1",
+                              detailed_filament_type="PLA Basic", primary_rgba="#FFFFFFFF", bambu_color_code="10100")
+        fid = (await self.import_request(white)).json()["filament_id"]
+        async with self.sessions() as db:
+            row = await db.get(Filament, fid)
+            row.designation = "PLA Basic - Weiß"
+            row.manufacturer_color_name = "Weiß"
+            await db.commit()
+        second = dict(white, external_id="E" * 32)
+        self.assertEqual((await self.preview(second)).json()["filament_id"], fid)
+        for rgba in ["#EEEEEEFF", "#000000FF"]:
+            result = (await self.preview(dict(second, primary_rgba=rgba))).json()
+            self.assertEqual(result["status"], "selection_required")
+            self.assertIn("colors", result["candidates"][0]["differences"])
+
+    async def test_manual_search_outside_top_five_and_catalog_guard(self):
+        async with self.sessions() as db:
+            maker = Manufacturer(name="Bambu Lab")
+            db.add(maker)
+            await db.flush()
+            ids = []
+            for n in range(8):
+                item = Filament(manufacturer_id=maker.id, material_type="PETG" if n == 7 else "PLA",
+                    diameter_mm=1.75, designation=f"Silver {n}", manufacturer_color_name="Silver",
+                    custom_fields={"bambu_material_id":"GFA06", "bambu_variant_id":"A06-D1"})
+                db.add(item)
+                await db.flush()
+                ids.append(item.id)
+            await db.commit()
+        payload = spool_payload(bambu_color_code=None)
+        review = (await self.preview(payload)).json()
+        self.assertEqual(len(review["candidates"]), 5)
+        self.assertEqual(review["status"], "selection_required")
+        for fid, status in [(ids[7], 409), (99999, 409), (ids[6], 201)]:
+            response = await self.import_request(dict(payload, decision=dict(
+                revision=review["revision"], filament_id=fid)))
+            self.assertEqual(response.status_code, status, response.text)
+
+    async def test_openprinttag_normalized_name_and_order(self):
+        scan = openprinttag_payload(secondary_rgba="#00112280")
+        first = await self.import_request(scan, "openprinttag")
+        other = dict(scan, external_id="04fd3069-2fca-4913-96d2-e5b3fe3621e7",
+                     material_name="PETG  Prusa-Galaxy BLACK")
+        self.assertEqual((await self.preview(other)).json()["filament_id"], first.json()["filament_id"])
+        for changes in (dict(secondary_rgba=None), dict(primary_rgba="#00112280", secondary_rgba="#3D3E3DFF"),
+                        dict(secondary_rgba="#00112270"), dict(material_name="PETG Prusa Galaxy Black CF")):
+            preview = (await self.preview(dict(other, **changes))).json()
+            self.assertEqual(preview["status"], "selection_required")
+
+    async def test_native_rfid_check_then_bind_is_strict_and_idempotent(self):
+        spool_id = await self.create_imported_spool()
+        chip_uid = "04a1b2c3d4e5f6"
+        async with self.sessions() as db:
+            spool = await db.get(Spool, spool_id)
+            spool.remaining_weight_g = 321
+            await db.commit()
+
+        check = await self.client.post(
+            "/api/v1/devices/filascan/rfid-tags/check",
+            headers=self.device_header(),
+            json={"spool_id": spool_id, "chip_uid": chip_uid},
+        )
+        self.assertEqual(check.status_code, 200)
+        self.assertEqual(
+            check.json(),
+            {
+                "status": "ready",
+                "spool_id": spool_id,
+                "chip_uid": "04A1B2C3D4E5F6",
+                "slot": "rfid_uid",
+            },
+        )
+        async with self.sessions() as db:
+            spool = await db.get(Spool, spool_id)
+            self.assertIsNone(spool.rfid_uid)
+            self.assertIsNone(spool.rfid_uid_2)
+
+        bind = await self.client.post(
+            "/api/v1/devices/filascan/rfid-tags/bind",
+            headers=self.device_header(),
+            json={"spool_id": spool_id, "chip_uid": "04A1B2C3D4E5F6"},
+        )
+        self.assertEqual(bind.status_code, 200)
+        self.assertEqual(bind.json()["status"], "bound")
+        self.assertEqual(bind.json()["slot"], "rfid_uid")
+
+        retry = await self.client.post(
+            "/api/v1/devices/filascan/rfid-tags/bind",
+            headers=self.device_header(),
+            json={"spool_id": spool_id, "chip_uid": chip_uid},
+        )
+        self.assertEqual(retry.status_code, 200)
+        self.assertEqual(retry.json()["status"], "already_bound")
+        async with self.sessions() as db:
+            spool = await db.get(Spool, spool_id)
+            self.assertEqual(spool.rfid_uid, "04A1B2C3D4E5F6")
+            self.assertEqual(spool.remaining_weight_g, 321)
+
+    async def test_release_location_sticker(self):
+        uid, other = "04AABBCCDDEEFF", "04010203040506"
+        sid = await self.create_imported_spool("A" * 32)
+        async def send(verified=False, **extra):
+            return await self.client.post("/api/v1/devices/filascan/rfid-tags/release-location",
+                headers=self.device_header(), json={"chip_uid": uid, "location_id": 1,
+                    "verified_empty": verified, **extra})
+        async with self.sessions() as db:
+            location = await db.get(Location, 1)
+            location.identifier = uid
+            spool = await db.get(Spool, sid)
+            spool.location_id = 1
+            spool.rfid_uid = other
+            await db.commit()
+        self.assertEqual((await send()).json()["status"], "ready")
+        self.assertEqual((await send(True, chip_uid=other)).status_code, 409)
+        self.assertEqual((await send("true")).status_code, 422)
+        self.assertEqual((await send(True, location_id=99)).status_code, 409)
+        async with self.sessions() as db:
+            location = await db.get(Location, 1)
+            self.assertEqual(location.identifier, uid)
+            location.identifier = "04000000000001"
+            await db.commit()
+        self.assertEqual((await send(True)).status_code, 409)
+        async with self.sessions() as db:
+            location = await db.get(Location, 1)
+            self.assertEqual(location.identifier, "04000000000001")
+            location.identifier = uid
+            await db.commit()
+        for _ in range(2):
+            self.assertEqual((await send(True)).json()["status"], "released")
+        self.assertEqual((await send()).status_code, 409)
+        async with self.sessions() as db:
+            self.assertIsNone((await db.get(Location, 1)).identifier)
+            spool = await db.get(Spool, sid)
+            self.assertEqual((spool.location_id, spool.rfid_uid), (1, other))
+
+    async def test_clear_only_the_confirmed_slot_on_active_or_archived_spools(self):
+        uid, other = "04AABBCCDDEEFF", "04010203040506"
+        route = "/api/v1/devices/filascan/rfid-tags/release"
+        for archived in (False, True):
+            sid = await self.create_imported_spool(("B" if archived else "A") * 32)
+            async with self.sessions() as db:
+                row = await db.get(Spool, sid)
+                row.rfid_uid, row.rfid_uid_2 = other, uid
+                original = row.external_id
+                await db.commit()
+            if archived:
+                response = await self.client.post(f"/api/v1/devices/filascan/spools/{sid}/archive",
+                                                  headers=self.device_header(), json={})
+                self.assertEqual(response.status_code, 200)
+            async def send(verified=False, **extra):
+                return await self.client.post(route, headers=self.device_header(), json={
+                    "chip_uid": uid, "spool_id": sid, "verified_empty": verified, **extra})
+            self.assertEqual((await send()).json()["status"], "ready")
+            self.assertEqual((await send(True, chip_uid="04010203")).status_code, 422)
+            self.assertEqual((await send("true")).status_code, 422)
+            self.assertEqual((await send(True, spool_id=999999)).status_code, 404)
+            async with self.sessions() as db:
+                row = await db.get(Spool, sid)
+                self.assertEqual(row.rfid_uid_2, uid)
+                before = row.status_id
+            for _ in range(2):
+                self.assertEqual((await send(True)).json()["status"], "released")
+            self.assertEqual((await send()).status_code, 409)
+            async with self.sessions() as db:
+                row = await db.get(Spool, sid)
+                self.assertEqual((row.rfid_uid, row.rfid_uid_2, row.external_id, row.status_id),
+                                 (other, None, original, before))
+                row.rfid_uid = None
+                await db.commit()
+
+    async def test_reuse_requires_exact_owner_and_free_slot(self):
+        old = await self.create_imported_spool()
+        new = await self.create_imported_spool("A" * 32)
+        uid, other = "04AABBCCDDEEFF", "04010203040506"
+        async with self.sessions() as db:
+            row = await db.get(Spool, old)
+            row.rfid_uid, row.rfid_uid_2 = other, uid
+            original = row.external_id
+            await db.commit()
+        async def send(action, **extra):
+            return await self.client.post("/api/v1/devices/filascan/rfid-tags/" + action,
+                headers=self.device_header(), json={"spool_id": new, "chip_uid": uid, **extra})
+        self.assertEqual((await send("bind")).status_code, 409)
+        self.assertEqual((await send("bind", previous_spool_id=999)).status_code, 409)
+        self.assertEqual((await send("check", previous_spool_id=old)).json()["status"], "ready")
+        async with self.sessions() as db:
+            self.assertEqual((await db.get(Spool, old)).rfid_uid_2, uid)
+            target = await db.get(Spool, new)
+            target.rfid_uid, target.rfid_uid_2 = "04112233445566", "04665544332211"
+            await db.commit()
+        self.assertEqual((await send("bind", previous_spool_id=old)).status_code, 409)
+        async with self.sessions() as db:
+            self.assertEqual((await db.get(Spool, old)).rfid_uid_2, uid)
+            (await db.get(Spool, new)).rfid_uid_2 = None
+            await db.commit()
+        self.assertEqual((await send("bind", previous_spool_id=old)).json()["status"], "bound")
+        self.assertEqual((await send("bind", previous_spool_id=old)).json()["status"], "already_bound")
+        async with self.sessions() as db:
+            row = await db.get(Spool, old)
+            self.assertEqual((row.rfid_uid, row.rfid_uid_2, row.external_id), (other, None, original))
+            self.assertEqual((await db.get(Spool, new)).rfid_uid_2, uid)
+
+    async def test_reuse_with_new_spool_preserves_old_until_verified(self):
+        old = (await self.import_request()).json()
+        uid = "04112233445566"
+        payload = {
+            "filament_id": old["filament_id"], "location_id": 1, "filament_weight_g": 500,
+            "request_id": "8bc3b75d-4702-4c46-a9c1-2fc81ec03ebf", "chip_uid": uid,
+            "previous_spool_id": old["spool_id"],
+        }
+        async def create():
+            return await self.client.post("/api/v1/devices/filascan/spools", json=payload,
+                                          headers=self.device_header())
+        self.assertEqual((await create()).status_code, 409)
+        async with self.sessions() as db:
+            (await db.get(Spool, old["spool_id"])).rfid_uid = uid
+            (await db.get(Location, 1)).identifier = uid
+            await db.commit()
+        self.assertEqual((await create()).status_code, 409)
+        async with self.sessions() as db:
+            (await db.get(Location, 1)).identifier = None
+            await db.commit()
+        new = (await create()).json()["spool_id"]
+        self.assertEqual((await create()).json()["spool_id"], new)
+        async with self.sessions() as db:
+            self.assertEqual((await db.get(Spool, old["spool_id"])).rfid_uid, uid)
+            self.assertIsNone((await db.get(Spool, new)).rfid_uid)
+            await service_module.bind_rfid_tag(db, spool_id=new, chip_uid=uid,
+                                               previous_spool_id=old["spool_id"])
+        self.assertEqual((await create()).json()["spool_id"], new)
+
+    async def test_native_rfid_binding_fills_two_slots_but_never_replaces(self):
+        spool_id = await self.create_imported_spool()
+        uids = ["04A1B2C3D4E5F6", "04778899AABBCC", "04112233445566"]
+        for expected_slot, chip_uid in zip(("rfid_uid", "rfid_uid_2"), uids[:2]):
+            response = await self.client.post(
+                "/api/v1/devices/filascan/rfid-tags/bind",
+                headers=self.device_header(),
+                json={"spool_id": spool_id, "chip_uid": chip_uid},
+            )
+            self.assertEqual(response.status_code, 200)
+            self.assertEqual(response.json()["slot"], expected_slot)
+
+        full = await self.client.post(
+            "/api/v1/devices/filascan/rfid-tags/bind",
+            headers=self.device_header(),
+            json={"spool_id": spool_id, "chip_uid": uids[2]},
+        )
+        self.assertEqual(full.status_code, 409)
+        self.assertEqual(full.json()["detail"]["code"], "rfid_tag_conflict")
+        async with self.sessions() as db:
+            spool = await db.get(Spool, spool_id)
+            self.assertEqual(spool.rfid_uid, uids[0])
+            self.assertEqual(spool.rfid_uid_2, uids[1])
+
+    async def test_native_rfid_preflight_rejects_other_spool_and_location_owners(self):
+        first_id = await self.create_imported_spool(TRAY_UUID)
+        second_id = await self.create_imported_spool(
+            "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+        )
+        chip_uid = "04A1B2C3D4E5F6"
+        async with self.sessions() as db:
+            first = await db.get(Spool, first_id)
+            first.rfid_uid = chip_uid
+            await db.commit()
+
+        response = await self.client.post(
+            "/api/v1/devices/filascan/rfid-tags/check",
+            headers=self.device_header(),
+            json={"spool_id": second_id, "chip_uid": chip_uid},
+        )
+        self.assertEqual(response.status_code, 409)
+
+        async with self.sessions() as db:
+            first = await db.get(Spool, first_id)
+            first.rfid_uid = None
+            location = await db.get(Location, 1)
+            location.identifier = "04:A1:B2:C3:D4:E5:F6"
+            await db.commit()
+        response = await self.client.post(
+            "/api/v1/devices/filascan/rfid-tags/check",
+            headers=self.device_header(),
+            json={"spool_id": second_id, "chip_uid": chip_uid},
+        )
+        self.assertEqual(response.status_code, 409)
+
+    async def test_native_rfid_resolve_matches_existing_native_field_spellings(self):
+        spool_id = await self.create_imported_spool()
+        async with self.sessions() as db:
+            spool = await db.get(Spool, spool_id)
+            spool.rfid_uid_2 = "04:A1:B2:C3:D4:E5:F6"
+            await db.commit()
+        response = await self.client.post(
+            "/api/v1/devices/filascan/rfid-tags/resolve",
+            headers=self.device_header(),
+            json={"chip_uid": "04a1b2c3d4e5f6"},
+        )
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json()["status"], "found")
+        self.assertEqual(response.json()["spool_id"], spool_id)
+        self.assertEqual(response.json()["slot"], "rfid_uid_2")
+        mismatched_pair = await self.client.post(
+            "/api/v1/devices/filascan/rfid-tags/resolve",
+            headers=self.device_header(),
+            json={"spool_id": spool_id + 100, "chip_uid": "04A1B2C3D4E5F6"},
+        )
+        self.assertEqual(mismatched_pair.status_code, 409)
+
+    async def test_native_rfid_routes_require_allowlisted_device_and_canonical_uid(self):
+        spool_id = await self.create_imported_spool()
+        route = "/api/v1/devices/filascan/rfid-tags/check"
+        unauthorized = await self.client.post(
+            route,
+            headers=self.device_header(2, "scale-secret"),
+            json={"spool_id": spool_id, "chip_uid": "04A1B2C3D4E5F6"},
+        )
+        malformed = await self.client.post(
+            route,
+            headers=self.device_header(),
+            json={"spool_id": spool_id, "chip_uid": "04:A1:B2:C3:D4:E5:F6"},
+        )
+        self.assertEqual(unauthorized.status_code, 403)
+        self.assertEqual(malformed.status_code, 422)
+
+    async def test_native_rfid_binding_rejects_archived_spools(self):
+        spool_id = await self.create_imported_spool()
+        archived = await self.archive_request(spool_id)
+        self.assertEqual(archived.status_code, 200)
+        payload = {"spool_id": spool_id, "chip_uid": "04A1B2C3D4E5F6"}
+        check = await self.client.post(
+            "/api/v1/devices/filascan/rfid-tags/check",
+            headers=self.device_header(),
+            json=payload,
+        )
+        bind = await self.client.post(
+            "/api/v1/devices/filascan/rfid-tags/bind",
+            headers=self.device_header(),
+            json=payload,
+        )
+        self.assertEqual(check.status_code, 409)
+        self.assertEqual(bind.status_code, 409)
+        async with self.sessions() as db:
+            spool = await db.get(Spool, spool_id)
+            self.assertIsNone(spool.rfid_uid)
+            self.assertIsNone(spool.rfid_uid_2)
 
     async def test_missing_malformed_wrong_and_revoked_tokens_return_401(self):
         requests = [
@@ -359,6 +1022,219 @@ class FilaScanPluginTests(unittest.IsolatedAsyncioTestCase):
                 await db.scalar(select(func.count()).select_from(Manufacturer)), 0
             )
 
+    async def cleanup_fixture(self):
+        sid = await self.create_imported_spool()
+        async with self.sessions() as db:
+            s = await db.get(Spool, sid)
+            f = await db.get(Filament, s.filament_id)
+            f.diameter_mm = 5.29462817e-315
+            f.spool_width_mm = s.spool_width_mm = 11.489999771118164
+            s.custom_fields = {"bambu_filament_length_m": 2, "bambu_production_date": None}
+            await db.commit()
+        return sid
+
+    async def test_cleanup_review_selective_apply_and_retry(self):
+        sid = await self.cleanup_fixture()
+        async with self.sessions() as db:
+            preview = await admin_module.preview_cleanup(db)
+            self.assertEqual(preview["checked"], 1)
+            rows = preview["rows"]
+            self.assertEqual(sum("token" in r for r in rows), 3, rows)
+            self.assertTrue(any(r["field"] == "bambu_filament_length_m" and "token" not in r for r in rows))
+            s = await db.get(Spool, sid)
+            fid = s.filament_id
+            self.assertEqual((await db.get(Filament, fid)).diameter_mm, 5.29462817e-315)
+            selection = admin_module.CleanupSelection(tokens=[r["token"] for r in rows
+                if r["field"] == "diameter_mm" or (r["field"] == "spool_width_mm" and r["spool_id"])])
+            self.assertEqual(await admin_module.apply_cleanup(selection, db), {"applied": 2})
+            with self.assertRaises(admin_module.HTTPException) as exc:
+                await admin_module.apply_cleanup(selection, db)
+            self.assertEqual(exc.exception.status_code, 409)
+        async with self.sessions() as db:
+            f = await db.get(Filament, fid)
+            self.assertEqual(f.diameter_mm, 1.75)
+            self.assertEqual(f.spool_width_mm, 11.489999771118164)
+            self.assertIsNone((await db.get(Spool, sid)).spool_width_mm)
+
+    async def test_cleanup_rejects_entire_stale_batch_and_protects_catalog(self):
+        sid = await self.cleanup_fixture()
+        async with self.sessions() as db:
+            rows = (await admin_module.preview_cleanup(db))["rows"]
+            tokens = [r["token"] for r in rows if "token" in r]
+            s = await db.get(Spool, sid)
+            s.spool_width_mm = 68
+            await db.commit()
+            with self.assertRaises(admin_module.HTTPException):
+                await admin_module.apply_cleanup(admin_module.CleanupSelection(tokens=tokens), db)
+            s = await db.get(Spool, sid)
+            f = await db.get(Filament, s.filament_id)
+            self.assertEqual(f.diameter_mm, 5.29462817e-315)
+            f.custom_fields = {**f.custom_fields, "filamentdb_id": 321}
+            await db.commit()
+            rows = (await admin_module.preview_cleanup(db))["rows"]
+            self.assertTrue(rows)
+            self.assertFalse(any("token" in r for r in rows))
+            s.custom_fields = {**s.custom_fields, "filascan_selected_id": f.id}
+            await db.commit()
+            self.assertEqual((await admin_module.preview_cleanup(db))["checked"], 0)
+
+    async def test_cleanup_alpha_keeps_original_color(self):
+        sid = await self.create_imported_spool()
+        async with self.sessions() as db:
+            s = await db.get(Spool, sid)
+            s.custom_fields = {**s.custom_fields, "bambu_primary_rgba": "#C8C8C880"}
+            await db.commit()
+            rows = (await admin_module.preview_cleanup(db))["rows"]
+            row = next(r for r in rows if r["field"] == "bambu_primary_rgba")
+            await admin_module.apply_cleanup(admin_module.CleanupSelection(tokens=[row["token"]]), db)
+            self.assertEqual((await db.get(Color, row["color_id"])).hex_code, "#C8C8C8")
+            self.assertEqual(await db.scalar(select(Color.hex_code).join(FilamentColor)), "#C8C8C880")
+            self.assertFalse((await admin_module.preview_cleanup(db))["rows"])
+
+    async def test_legacy_bambu_dimensions_and_profile_weights(self):
+        first = await self.import_request(spool_payload(
+            diameter_mm=5.29462817e-315, spool_width_mm=11.489999771118164,
+            filament_length_m=2, primary_rgba="#C8C8C880",
+        ))
+        self.assertEqual(first.status_code, 201, first.text)
+        async with self.sessions() as db:
+            spool = await db.get(Spool, first.json()["spool_id"])
+            filament = await db.get(Filament, spool.filament_id)
+            self.assertEqual(filament.diameter_mm, 1.75)
+            self.assertIsNone(filament.spool_width_mm)
+            self.assertIsNone(spool.spool_width_mm)
+            self.assertIsNone(spool.custom_fields["bambu_filament_length_m"])
+            self.assertEqual(spool.custom_fields["bambu_primary_rgba"], "#C8C8C880")
+            self.assertEqual((spool.initial_total_weight_g, spool.empty_spool_weight_g,
+                              spool.remaining_weight_g), (1250, 250, 1000))
+            filament.default_spool_weight_g = 215
+            filament.spool_width_mm = 68
+            filament.spool_outer_diameter_mm = 200
+            filament.spool_material = "Plastic"
+            await db.commit()
+        second = await self.import_request(spool_payload(
+            external_id="BA" * 16, spool_width_mm=2.01, primary_rgba="#C8C8C880",
+        ))
+        self.assertEqual(second.status_code, 201, second.text)
+        async with self.sessions() as db:
+            spool = await db.get(Spool, second.json()["spool_id"])
+            self.assertEqual((spool.initial_total_weight_g, spool.empty_spool_weight_g,
+                              spool.remaining_weight_g), (1215, 215, 1000))
+            self.assertEqual((spool.spool_width_mm, spool.spool_outer_diameter_mm,
+                              spool.spool_material), (68, 200, "Plastic"))
+
+    async def test_bad_measurements_are_rejected(self):
+        for invalid in [dict(diameter_mm=1e-310), dict(weight_g=-1), dict(drying_time_h=169),
+                        dict(drying_temperature_c=201), dict(bed_temperature_c=201),
+                        dict(nozzle_temperature_min_c=280)]:
+            response = await self.import_request(spool_payload(**invalid))
+            self.assertEqual(response.status_code, 422, invalid)
+        for invalid in [dict(diameter_mm=0.01), dict(bed_min_c=90, bed_max_c=50),
+                        dict(remaining_weight_g=1001), dict(empty_spool_weight_g=-1)]:
+            response = await self.import_request(openprinttag_payload(**invalid), spool_type="openprinttag")
+            self.assertEqual(response.status_code, 422, invalid)
+
+    async def test_openprinttag_without_diameter_requires_known_product(self):
+        payload = openprinttag_payload(diameter_mm=None)
+        result = await self.import_request(payload, spool_type="openprinttag")
+        self.assertEqual(result.status_code, 422, result.text)
+        self.assertEqual(result.json()["detail"]["code"], "missing_filament_diameter")
+        async with self.sessions() as db:
+            for model in (Manufacturer, Color, Filament, Spool):
+                self.assertEqual(await db.scalar(select(func.count()).select_from(model)), 0)
+        first = await self.import_request(openprinttag_payload(), spool_type="openprinttag")
+        payload["external_id"] = "04fd3069-2fca-4913-96d2-e5b3fe3621e7"
+        result = await self.import_request(payload, spool_type="openprinttag")
+        self.assertEqual(result.status_code, 201, result.text)
+        self.assertEqual(result.json()["filament_id"], first.json()["filament_id"])
+
+    async def test_openprinttag_extended_measurements_and_rescan(self):
+        payload = openprinttag_payload(
+            nominal_weight_g=1000, weight_g=1012, remaining_weight_g=0, empty_spool_weight_g=100,
+            minimum_nozzle_mm=0.4, filament_length_m=335, drying_temperature_c=55, drying_time_h=4.5,
+            nozzle_temperature_min_c=205, nozzle_temperature_max_c=220, bed_min_c=40, bed_max_c=60,
+            secondary_rgba="#00112280", additional_rgba=["#1234ab80"],
+        )
+        result = await self.import_request(payload, spool_type="openprinttag")
+        self.assertEqual(result.status_code, 201, result.text)
+        payload["remaining_weight_g"] = 900
+        retry = await self.import_request(payload, spool_type="openprinttag")
+        self.assertEqual(retry.status_code, 200, retry.text)
+        async with self.sessions() as db:
+            spool = await db.get(Spool, result.json()["spool_id"])
+            filament = await db.get(Filament, spool.filament_id)
+            self.assertEqual(filament.raw_material_weight_g, 1000)
+            self.assertEqual((spool.initial_total_weight_g, spool.empty_spool_weight_g,
+                              spool.remaining_weight_g), (1112, 100, 0))
+            self.assertEqual(filament.bed_temp_range_c, {"min": 40, "max": 60})
+            self.assertEqual(filament.extruder_temp_range_c, {"min": 205, "max": 220})
+            self.assertEqual((filament.drying_temp_c, filament.drying_time_hours), (55, 4.5))
+            self.assertEqual(spool.custom_fields["openprinttag_minimum_nozzle_mm"], 0.4)
+            self.assertEqual(spool.custom_fields["openprinttag_filament_length_m"], 335)
+            self.assertEqual(spool.custom_fields["openprinttag_secondary_rgba"], "#00112280")
+            self.assertEqual(spool.custom_fields["openprinttag_additional_rgba"], ["#1234AB80"])
+            colors = [await db.get(Color, id_) for id_ in result.json()["color_ids"]]
+            self.assertEqual([c.hex_code for c in colors], ["#3D3E3D", "#00112280", "#1234AB80"])
+
+    async def test_bambu_rgba_and_conflicting_tag_alpha(self):
+        payload = spool_payload(primary_rgba="#F74E0280", secondary_rgba="#CCFFFF00")
+        result = await self.import_request(payload)
+        self.assertEqual(result.status_code, 201, result.text)
+        self.assertEqual((await self.import_request(payload)).status_code, 200)
+        async with self.sessions() as db:
+            colors = [await db.get(Color, id_) for id_ in result.json()["color_ids"]]
+            self.assertEqual([c.hex_code for c in colors], ["#F74E0280", "#CCFFFF00"])
+        for uid in (TRAY_UUID, "BA" * 16):
+            conflict = await self.import_request(dict(payload, external_id=uid, primary_rgba="#F74E0240"))
+            self.assertEqual(conflict.status_code, 409, conflict.text)
+
+    async def test_legacy_named_rgb_product_keeps_color_and_spool_alpha(self):
+        first = await self.import_request(spool_payload(bambu_color_code=None))
+        payload = spool_payload(external_id="BA" * 16, bambu_color_code=None, primary_rgba="#C8C8C880")
+        second = await self.import_request(payload)
+        self.assertEqual(second.status_code, 201, second.text)
+        self.assertEqual(second.json()["filament_id"], first.json()["filament_id"])
+        self.assertEqual(second.json()["color_ids"], first.json()["color_ids"])
+        async with self.sessions() as db:
+            color = (await db.scalars(select(Color))).one()
+            self.assertEqual(color.hex_code, "#C8C8C8")
+            spool = await db.get(Spool, second.json()["spool_id"])
+            self.assertEqual(spool.custom_fields["bambu_primary_rgba"], "#C8C8C880")
+
+    async def test_openprinttag_prefers_exact_alpha_then_legacy_rgb(self):
+        async with self.sessions() as db:
+            maker = Manufacturer(name="Prusament")
+            db.add(maker)
+            await db.flush()
+            ids = []
+            for index, code in enumerate(["#3D3E3D", "#3D3E3D40", "#3D3E3D80"]):
+                color = Color(name="Black", hex_code=code)
+                filament = Filament(manufacturer_id=maker.id, material_type="PETG",
+                                    diameter_mm=1.75, designation="Prusa Galaxy Black")
+                db.add_all([color, filament])
+                await db.flush()
+                db.add(FilamentColor(filament_id=filament.id, color_id=color.id, position=1))
+                ids.append(filament.id)
+            await db.commit()
+        first = await self.import_request(openprinttag_payload(primary_rgba="#3D3E3D80"),
+                                          spool_type="openprinttag")
+        self.assertEqual(first.json()["filament_id"], ids[2])
+        payload = openprinttag_payload(external_id="04fd3069-2fca-4913-96d2-e5b3fe3621e7",
+                                        primary_rgba="#3D3E3D70")
+        second = await self.import_request(payload, spool_type="openprinttag")
+        self.assertEqual(second.json()["filament_id"], ids[0])
+        conflict = await self.import_request(dict(payload, primary_rgba="#3D3E3D80"), spool_type="openprinttag")
+        self.assertEqual(conflict.status_code, 409)
+
+    async def test_explicit_opaque_rgba_library_entry_is_reused(self):
+        async with self.sessions() as db:
+            color = Color(name="Silver", hex_code="#C8C8C8FF")
+            db.add(color)
+            await db.commit()
+            color_id = color.id
+        result = await self.import_request()
+        self.assertEqual(result.json()["color_ids"], [color_id])
+
     async def test_openprinttag_import_is_idempotent(self):
         first = await self.import_request(
             openprinttag_payload(), spool_type="openprinttag"
@@ -385,10 +1261,10 @@ class FilaScanPluginTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(filament.material_type, "PETG")
         self.assertEqual(filament.manufacturer_color_name, "Prusa Galaxy Black")
         self.assertEqual(spool.remaining_weight_g, 875)
-        self.assertIsNone(spool.custom_fields)
+        self.assertEqual(spool.custom_fields, {"openprinttag_primary_rgba": "#3D3E3DFF"})
         self.assertIsNone(filament.custom_fields)
 
-    async def test_openprinttag_reuses_single_filamentdb_color_match(self):
+    async def test_openprinttag_requires_confirmation_for_color_alone(self):
         async with self.sessions() as db:
             manufacturer = Manufacturer(
                 name="Prusament", custom_fields={"filamentdb_id": 689}
@@ -418,6 +1294,11 @@ class FilaScanPluginTests(unittest.IsolatedAsyncioTestCase):
             openprinttag_payload(), spool_type="openprinttag"
         )
 
+        self.assertEqual(response.status_code, 409)
+        preview = (await self.preview(openprinttag_payload())).json()
+        self.assertEqual(preview["status"], "selection_required")
+        response = await self.import_request(openprinttag_payload(
+            decision=dict(revision=preview["revision"], filament_id=filament_id)), "openprinttag")
         self.assertEqual(response.status_code, 201, response.text)
         self.assertEqual(response.json()["filament_id"], filament_id)
         async with self.sessions() as db:
@@ -428,7 +1309,7 @@ class FilaScanPluginTests(unittest.IsolatedAsyncioTestCase):
                 await db.scalar(select(func.count()).select_from(Color)), 1
             )
 
-    async def test_openprinttag_uses_fuzzy_name_for_multiple_color_matches(self):
+    async def test_openprinttag_requires_selection_for_multiple_color_matches(self):
         async with self.sessions() as db:
             manufacturer = Manufacturer(name="Prusament")
             color = Color(name="Galaxy Black", hex_code="#3D3E3D")
@@ -467,6 +1348,11 @@ class FilaScanPluginTests(unittest.IsolatedAsyncioTestCase):
             openprinttag_payload(), spool_type="openprinttag"
         )
 
+        self.assertEqual(response.status_code, 409)
+        preview = (await self.preview(openprinttag_payload())).json()
+        self.assertEqual(preview["status"], "selection_required")
+        response = await self.import_request(openprinttag_payload(
+            decision=dict(revision=preview["revision"], filament_id=galaxy_id)), "openprinttag")
         self.assertEqual(response.status_code, 201, response.text)
         self.assertEqual(response.json()["filament_id"], galaxy_id)
 
@@ -973,6 +1859,7 @@ class FilaScanPluginTests(unittest.IsolatedAsyncioTestCase):
                     spool_payload(
                         external_id=f"{index:032x}",
                         color_name=f"Test color {index}",
+                        primary_rgba=f"#{index*60:02X}{index*60:02X}00FF", variant_id=f"A06-D{index}",
                         bambu_color_code=None,
                         nozzle_temperature_min_c=minimum,
                         nozzle_temperature_max_c=maximum,
@@ -992,7 +1879,7 @@ class FilaScanPluginTests(unittest.IsolatedAsyncioTestCase):
     @unittest.skipUnless(
         hasattr(Filament, "extruder_temp_range_c"), "requires native temperatures"
     )
-    async def test_new_spool_fills_native_temperatures_on_matching_filament_without_catalog_code(self):
+    async def test_new_spool_preserves_native_temperatures_on_matching_filament_without_catalog_code(self):
         first = await self.import_request(
             spool_payload(bambu_color_code=None, bed_temperature_c=None)
         )
@@ -1006,7 +1893,7 @@ class FilaScanPluginTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(second.json()["filament_id"], first.json()["filament_id"])
         async with self.sessions() as db:
             filament = await db.get(Filament, second.json()["filament_id"])
-        self.assertEqual(filament.bed_temp_range_c, {"min": 55, "max": 55})
+        self.assertIsNone(filament.bed_temp_range_c)
 
     async def test_first_import_creates_inventory_and_repeat_is_idempotent(self):
         first = await self.import_request()
@@ -1053,6 +1940,8 @@ class FilaScanPluginTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(
             spool.custom_fields,
             {
+                "bambu_primary_rgba": "#C8C8C8FF",
+                "bambu_secondary_rgba": None,
                 "bambu_filament_length_m": 330.0,
                 "bambu_production_date": "2025_03_15_09_34",
             },
@@ -1205,10 +2094,10 @@ class FilaScanPluginTests(unittest.IsolatedAsyncioTestCase):
             enriched = await db.get(Filament, catalog_id)
         self.assertEqual(enriched.custom_fields["filamentdb_id"], 149)
         if hasattr(Filament, "extruder_temp_range_c"):
-            self.assertEqual(enriched.extruder_temp_range_c, {"min": 190, "max": 240})
+            self.assertIsNone(enriched.extruder_temp_range_c)
         self.assertEqual(enriched.custom_fields["article_number"], "11500")
         self.assertNotIn("bambu_color_code", enriched.custom_fields)
-        self.assertEqual(enriched.custom_fields["bambu_material_id"], "GFA01")
+        self.assertNotIn("bambu_material_id", enriched.custom_fields)
 
     async def test_legacy_image_in_shop_url_moves_to_shared_image_metadata(self):
         payload = spool_payload(product_image_url=None)
@@ -1350,7 +2239,7 @@ class FilaScanPluginTests(unittest.IsolatedAsyncioTestCase):
             filament = await db.get(Filament, first.json()["filament_id"])
         self.assertEqual(filament.designation, "My AMS White")
 
-    async def test_duplicate_filamentdb_rows_with_same_code_choose_canonical(self):
+    async def test_duplicate_filamentdb_rows_with_same_code_require_selection(self):
         async with self.sessions() as db:
             manufacturer = Manufacturer(name="Bambu Lab")
             color = Color(name="Silver (13109)", hex_code="#C8C8C8")
@@ -1389,8 +2278,10 @@ class FilaScanPluginTests(unittest.IsolatedAsyncioTestCase):
 
         response = await self.import_request()
 
-        self.assertEqual(response.status_code, 201)
-        self.assertEqual(response.json()["filament_id"], canonical_id)
+        self.assertEqual(response.status_code, 409)
+        preview = (await self.preview(spool_payload())).json()
+        self.assertEqual(preview["status"], "selection_required")
+        self.assertEqual({c["filament_id"] for c in preview["candidates"]}, {canonical_id, duplicate.id})
 
     async def test_same_code_in_different_material_type_is_not_reused(self):
         async with self.sessions() as db:
@@ -1425,7 +2316,7 @@ class FilaScanPluginTests(unittest.IsolatedAsyncioTestCase):
                 await db.scalar(select(func.count()).select_from(Filament)), 2
             )
 
-    async def test_repeat_scan_relinks_plugin_generated_filament_to_catalog(self):
+    async def test_repeat_scan_keeps_original_filament(self):
         first = await self.import_request()
         generated_id = first.json()["filament_id"]
         async with self.sessions() as db:
@@ -1455,11 +2346,11 @@ class FilaScanPluginTests(unittest.IsolatedAsyncioTestCase):
         second = await self.import_request()
 
         self.assertEqual(second.status_code, 200)
-        self.assertEqual(second.json()["status"], "updated")
-        self.assertEqual(second.json()["filament_id"], catalog_id)
+        self.assertEqual(second.json()["status"], "existing")
+        self.assertNotEqual(second.json()["filament_id"], catalog_id)
         async with self.sessions() as db:
             spool = await db.get(Spool, first.json()["spool_id"])
-        self.assertEqual(spool.filament_id, catalog_id)
+        self.assertEqual(spool.filament_id, first.json()["filament_id"])
 
     async def test_existing_spool_is_enriched_without_overwriting_weight(self):
         first = await self.import_request()
@@ -1484,8 +2375,7 @@ class FilaScanPluginTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(spool.custom_fields["user_note"], "keep")
         self.assertEqual(spool.custom_fields["article_number"], "13109")
         self.assertNotIn("bambu_material_id", spool.custom_fields)
-        self.assertEqual(filament.custom_fields["bambu_material_id"], "GFA06")
-        self.assertEqual(filament.custom_fields["article_number"], "13109")
+        self.assertIsNone(filament.custom_fields)
 
     async def test_incompatible_existing_identity_returns_409(self):
         await self.import_request()
@@ -1511,8 +2401,7 @@ class FilaScanPluginTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_broad_pla_type_does_not_collapse_variants_or_named_colors(self):
         first = await self.import_request()
-        second = await self.import_request(
-            spool_payload(
+        payload = spool_payload(
                 external_id="85F131573411401CA37A26A27631E21B",
                 material_id="GFA01",
                 variant_id="A01-K1",
@@ -1522,7 +2411,9 @@ class FilaScanPluginTests(unittest.IsolatedAsyncioTestCase):
                 primary_rgba="#C8C8C8FF",
                 bambu_color_code="11101",
             )
-        )
+        review = (await self.preview(payload)).json()
+        self.assertEqual(review["status"], "selection_required")
+        second = await self.import_request(dict(payload, decision=dict(revision=review["revision"], create=True)))
         self.assertEqual(first.status_code, 201)
         self.assertEqual(second.status_code, 201)
         self.assertNotEqual(first.json()["filament_id"], second.json()["filament_id"])
@@ -1611,7 +2502,7 @@ class PluginPackageTests(unittest.TestCase):
         plugin_dir = Path(__file__).resolve().parents[1] / "filascan_import"
         manifest = json.loads((plugin_dir / "plugin.json").read_text())
         self.assertEqual(manifest["plugin_key"], "filascan_import")
-        self.assertEqual(manifest["version"], "0.2.1")
+        self.assertEqual(manifest["version"], "0.7.0")
         self.assertEqual(
             manifest["homepage"], "https://github.com/MasonVX/filascan-import"
         )
@@ -1621,6 +2512,7 @@ class PluginPackageTests(unittest.TestCase):
         self.assertTrue(manifest["capabilities"]["location_selection"])
         self.assertTrue(manifest["capabilities"]["location_management"])
         self.assertTrue(manifest["capabilities"]["spool_archiving"])
+        self.assertTrue(manifest["capabilities"]["native_rfid_tag_binding"])
         self.assertTrue((plugin_dir / "page.html").is_file())
 
     def test_configuration_page_uses_standalone_layout_and_user_language(self):
@@ -1656,8 +2548,13 @@ class PluginPackageTests(unittest.TestCase):
         admin_paths = {route.path for route in router_module.admin_router.routes}
         self.assertIn("/devices/filascan/import-spool", public_paths)
         self.assertIn("/devices/filascan/status", public_paths)
+        self.assertIn("/devices/filascan/web-write/{spool_id}", public_paths)
+        self.assertIn("/devices/filascan/spools", public_paths)
         self.assertIn("/devices/filascan/spools/{spool_id}/location", public_paths)
         self.assertIn("/devices/filascan/spools/{spool_id}/archive", public_paths)
+        self.assertIn("/devices/filascan/rfid-tags/check", public_paths)
+        self.assertIn("/devices/filascan/rfid-tags/bind", public_paths)
+        self.assertIn("/devices/filascan/rfid-tags/resolve", public_paths)
         self.assertIn("/filascan-import/config", admin_paths)
 
     def test_release_builder_creates_installable_archive_and_checksum(self):
@@ -1677,7 +2574,7 @@ class PluginPackageTests(unittest.TestCase):
                 text=True,
             )
 
-            archive_path = output_dir / "filascan-import-0.2.1.zip"
+            archive_path = output_dir / "filascan-import-0.7.0.zip"
             checksum_path = archive_path.with_suffix(".zip.sha256")
             self.assertTrue(archive_path.is_file())
             self.assertTrue(checksum_path.is_file())
