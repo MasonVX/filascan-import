@@ -56,7 +56,10 @@ def read_version() -> str:
         "en: {",
         "de: {",
         "/api/v1/filascan-import/config",
-        "localStorage.getItem('theme') || 'brand'",
+        'href="/plugin-fonts.css"',
+        "function syncHostTheme()",
+        "observer.observe(themeHost",
+        "'--font-sans'",
     )
     for marker in required_page_markers:
         if marker not in page:

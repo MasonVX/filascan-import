@@ -59,9 +59,11 @@ jobs:
           set -euo pipefail
           VERSION=$(python -c 'import json; print(json.load(open("filascan_import/plugin.json"))["version"])')
           release_args=(--generate-notes)
-          if [[ "$VERSION" == "0.3.0" || "$VERSION" == "0.4.2" || "$VERSION" == "0.5.0" || "$VERSION" == "0.6.0" || "$VERSION" == "0.7.0" ]]; then
-            release_args=(--prerelease --latest=false --notes-file ".github/releases/$GITHUB_REF_NAME.md")
-          fi
+          case "$VERSION" in
+            0.3.0|0.4.2|0.5.0|0.6.0|0.7.0|0.7.1)
+              release_args=(--prerelease --latest=false --notes-file ".github/releases/$GITHUB_REF_NAME.md")
+              ;;
+          esac
           gh release create "$GITHUB_REF_NAME" \
             "dist/filascan-import-${VERSION}.zip" \
             "dist/filascan-import-${VERSION}.zip.sha256" \

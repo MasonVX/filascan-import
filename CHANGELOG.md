@@ -2,6 +2,11 @@
 
 All notable changes to this project are documented in this file.
 
+## [0.7.1]
+
+- Match FilaMan's Brand, Light and Dark themes and shared plugin fonts in the
+  embedded page, with live updates and a fallback for standalone use.
+
 ## [0.7.0]
 
 - Review uncertain Bambu and OpenPrintTag matches before adding a spool. Choose a suggestion, search the catalog or confirm a new filament.
