@@ -1,7 +1,7 @@
 # Spool Scanner for FilaMan
 
-[![CI](https://github.com/MasonVX/filascan-import/actions/workflows/ci.yml/badge.svg)](https://github.com/MasonVX/filascan-import/actions/workflows/ci.yml)
-[![Release](https://img.shields.io/github/v/release/MasonVX/filascan-import?display_name=tag)](https://github.com/MasonVX/filascan-import/releases)
+[![CI](https://github.com/MasonVX/spool-scanner-plugin/actions/workflows/ci.yml/badge.svg)](https://github.com/MasonVX/spool-scanner-plugin/actions/workflows/ci.yml)
+[![Release](https://img.shields.io/github/v/release/MasonVX/spool-scanner-plugin?display_name=tag)](https://github.com/MasonVX/spool-scanner-plugin/releases)
 [![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
 
 An independent FilaMan integration plugin that imports decoded Bambu and
@@ -12,7 +12,7 @@ granting general-purpose inventory permissions.
 Previously named **FilaScan Spool Import**. Existing users can upgrade in
 place: the plugin key, configuration and API routes are unchanged.
 
-[Stable download](https://github.com/MasonVX/filascan-import/releases/latest)
+[Stable download](https://github.com/MasonVX/spool-scanner-plugin/releases/latest)
 
 With 0.5.0 and compatible firmware, enabling Auto-assignment on the FilaMan device
 advertises `auto_assign` in the status response. After an online scan the device
@@ -305,7 +305,7 @@ canonical `article_number`.
 ## Installation
 
 Download `filascan-import-<version>.zip` from the
-[GitHub Releases page](https://github.com/MasonVX/filascan-import/releases) and
+[GitHub Releases page](https://github.com/MasonVX/spool-scanner-plugin/releases) and
 upload it in FilaMan under **System → Plugins**. The ZIP contains the required
 top-level `filascan_import/` directory. Installed integration routers are
 mounted under `/api/v1` by FilaMan.

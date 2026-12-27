@@ -2651,7 +2651,7 @@ class PluginPackageTests(unittest.TestCase):
         self.assertEqual(manifest["name"], "Spool Scanner")
         self.assertEqual(manifest["version"], "1.0.1")
         self.assertEqual(
-            manifest["homepage"], "https://github.com/MasonVX/filascan-import"
+            manifest["homepage"], "https://github.com/MasonVX/spool-scanner-plugin"
         )
         self.assertEqual(manifest["license"], "MIT")
         self.assertEqual(manifest["page_url"], "/plugin-page/filascan-import")
